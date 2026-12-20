@@ -7,8 +7,24 @@
 ## [Unreleased]
 
 ### Planned
-- 常驻 WebSocket 长连接（接收云端 OpenClaw 主动推送与多端实时同步）
+- 面板顶部「+ 新建会话」按钮
 - 按需附加当前 Orca Worktree / 选中代码 / 终端输出作为对话上下文
+
+---
+
+## [0.4.0] - 2026-12-20
+
+### Added
+- **常驻 WebSocket 长连接与断线重连**（[`src/gateway-session.ts`](./src/gateway-session.ts)、[`src/worker.ts`](./src/worker.ts)）：
+  - Worker 启动后复用单一常驻 OpenClaw Gateway WebSocket 连接（`WS 长连接` 状态指示），发消息、查历史与切会话免去重复握手延迟，支持指数退避自动重连与 `deactivate()` 优雅清理
+  - 实时监听云端 OpenClaw 主动推送的 `chat` 流式与完成事件：在手机/网页端或其他通道对话时，Orca 面板自动实时同步回复与历史记录
+- **图片与文件粘贴 / 拖拽 / 选择发送**（[`src/panel.html`](./src/panel.html)、[`src/openclaw-client.ts`](./src/openclaw-client.ts)）：
+  - 支持在对话框直接 **`Ctrl+V` 粘贴截图/文件**、拖拽文件到聊天区、或点击 **「📎 附件」** 选取多文件（单条最多 4 个，单文件上限 6 MB）
+  - 发送前支持图片缩略图与文件芯片预览/移除；Gateway WS 模式严格按 OpenClaw `chat.send` `attachments` 协议发送（含宽高与原始来源），OpenAI HTTP 模式同步兼容 `image_url` 多模态与文本附件
+
+### Changed
+- `orca-plugin.json` 升级至 `0.4.0`（权限集保持最小 `storage:own` / `secrets:own` / `settings:own` 不变）
+- 完善 [`src/worker.test.ts`](./src/worker.test.ts)，新增单常驻连接复用、图片附件编码与外部实时推送事件回归测试
 
 ---
 

@@ -7,16 +7,17 @@
 
 ---
 
-## 0. 已落地实现（`v0.3.0`）
+## 0. 已落地实现（`v0.4.0`）
 
-`v0.3.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，聚焦“在 Orca 内像原生聊天窗口一样直连云端 OpenClaw 并同步历史会话”，零构建步骤、零第三方依赖：
+`v0.4.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
-- **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、会话下拉切换与一键同步历史、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
+- **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件、拖拽与附件选择预览**、会话下拉切换与一键同步历史、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
-- **网络与认证层（`src/worker.ts` + `src/openclaw-client.ts` + `src/setup-code.ts`）**：
+- **常驻长连接与认证层（`src/gateway-session.ts` + `src/worker.ts` + `src/openclaw-client.ts` + `src/setup-code.ts`）**：
   - 使用 Orca 最小权限集：`storage:own`、`secrets:own`、`settings:own`。
-  - 支持 **OpenClaw 设置码一键配对**（解码 Base64URL / `oc-pair://`、`Ed25519` 设备密钥挑战签名、`bootstrapToken` 换取长期 `deviceToken` 并存入系统钥匙串）。
-  - 支持 **云端历史与多会话**（`sessions.list`、`chat.history`、`chat.abort`）与 `deltaText`/`replace` 实时流式推送，同时兼容 OpenAI HTTP（`/v1/chat/completions`）自动回退。
+  - **常驻 WebSocket 长连接（`PersistentGatewayClient`）**：Worker 维护单一持久连接，所有 RPC（`sessions.list`、`chat.history`、`chat.send`、`chat.abort`）零握手延迟复用同一条通道；断线自动指数退避重连，并实时接收来自手机/网页等外部通道推送到当前会话的流式与最终消息。
+  - **OpenClaw 设置码一键配对**：解码 Base64URL / `oc-pair://`、`Ed25519` 设备密钥挑战签名、`bootstrapToken` 换取长期 `deviceToken` 并存入系统钥匙串。
+  - **多模态附件与双协议回退**：Gateway WS 原生封装 `attachments`（图片/文件 base64、MIME、宽高、来源），OpenAI HTTP 模式同步支持 `image_url` 与文本附件。
 
 ---
 
