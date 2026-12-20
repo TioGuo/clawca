@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="youtiaostudio" viewBox="0 0 688 136">
+<title>youtiaostudio</title>
+<style>
+@media (prefers-reduced-motion:no-preference){
+.ear,.tail{animation:yt-draw 0.52s cubic-bezier(.4,0,.2,1) both;stroke-dasharray:150 155}
+.ear{animation-delay:.04s}
+.tail{animation-duration:.61s;animation-delay:.18s}
+.letter{animation:yt-type .48s cubic-bezier(.18,.81,.28,1.17) both}
+.l0{animation-delay:0.460s}
+.l1{animation-delay:0.508s}
+.l2{animation-delay:0.556s}
+.l3{animation-delay:0.604s}
+.l4{animation-delay:0.652s}
+.l5{animation-delay:0.700s}
+.l6{animation-delay:0.748s}
+.l7{animation-delay:0.796s}
+.l8{animation-delay:0.844s}
+.l9{animation-delay:0.892s}
+.l10{animation-delay:0.940s}
+.l11{animation-delay:0.988s}
+.l12{animation-delay:1.036s}
+.seed{transform-origin:6px 8px;animation:yt-hop .61s ease-in-out both}
+.l4 .seed{animation-delay:.89s}
+.l11 .seed{animation-delay:1.18s}
+@keyframes yt-draw{0%{stroke-dashoffset:152;opacity:0}10%{opacity:1}100%{stroke-dashoffset:0;opacity:1}}
+@keyframes yt-type{0%{opacity:0;transform:translate(-6px,14px)}100%{opacity:1;transform:translate(0,0)}}
+@keyframes yt-hop{
+0%{transform:translateY(-19px) scale(.3);opacity:0}
+23%{opacity:1;transform:translateY(-21px) scale(1)}
+52%{transform:translateY(3px) scale(1.15,.8)}
+76%{transform:translateY(-4px) scale(.94,1.06)}
+100%{transform:translateY(0) scale(1);opacity:1}
+}
+}
+</style>
+<g transform="translate(9 6)"><g fill="none" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"><path class="ear" stroke="#40271F" d="M15 39 L21 26 Q26 15 31 26 L44 54"/><path class="tail" stroke="#F4A323" d="M95 21 L65 85 Q54 108 26 99"/></g></g>
+<g transform="translate(153 27)" stroke-linejoin="round" stroke-linecap="round" stroke-width="10" fill="none" stroke="#40271F"><g transform="translate(0 0)"><g class="letter l0"><path d="M3.5 24 L19 58 M36 24 L17 65 Q12 76 4 76"/></g></g><g transform="translate(47 0)"><g class="letter l1"><path d="M36 41 A15.5 17 0 1 1 5 41 A15.5 17 0 1 1 36 41"/></g></g><g transform="translate(94 0)"><g class="letter l2"><path d="M5 24 V43 Q5 58 19 58 Q35 58 35 41 M35 24 V57"/></g></g><g transform="translate(140 0)"><g class="letter l3"><path d="M10 11 V46 Q10 60 24 57 M2 25 H23"/></g></g><g transform="translate(174 0)"><g class="letter l4"><path d="M6 24 V57"/><circle class="seed" cx="6" cy="8" r="5.9" fill="#F4A323" stroke="none"/></g></g><g transform="translate(192 0)"><g class="letter l5"><path d="M36 41 A15.5 17 0 1 1 5 41 A15.5 17 0 1 1 36 41 M36 24 V57"/></g></g><g transform="translate(239 0)"><g class="letter l6"><path d="M36 41 A15.5 17 0 1 1 5 41 A15.5 17 0 1 1 36 41"/></g></g><g transform="translate(286 0)"><g class="letter l7"><path d="M29 28 C20 20 6 24 6 32 C6 44 30 38 30 49 C30 59 14 61 5 54"/></g></g><g transform="translate(327 0)"><g class="letter l8"><path d="M10 11 V46 Q10 60 24 57 M2 25 H23"/></g></g><g transform="translate(361 0)"><g class="letter l9"><path d="M5 24 V43 Q5 58 19 58 Q35 58 35 41 M35 24 V57"/></g></g><g transform="translate(407 0)"><g class="letter l10"><path d="M36 41 A15.5 17 0 1 1 5 41 A15.5 17 0 1 1 36 41 M36 5 V57"/></g></g><g transform="translate(454 0)"><g class="letter l11"><path d="M6 24 V57"/><circle class="seed" cx="6" cy="8" r="5.9" fill="#F4A323" stroke="none"/></g></g><g transform="translate(472 0)"><g class="letter l12"><path d="M36 41 A15.5 17 0 1 1 5 41 A15.5 17 0 1 1 36 41"/></g></g></g>
+</svg>
