@@ -1576,6 +1576,7 @@
       }
 
       async function addFiles(fileList, origin) {
+        const targetKey = composerKey
         const files = Array.from(fileList || [])
         if (files.length === 0) return
         state.attachError = ''
@@ -1604,6 +1605,7 @@
                   : `file-${Date.now()}`
             const dims = isImage ? await probeImageSize(dataUrl) : {}
 
+            if (composerKey !== targetKey) return
             state.pendingAttachments.push({
               id: `att-${Date.now()}-${Math.random().toString(16).slice(2)}`,
               fileName,
@@ -1741,7 +1743,7 @@
           els.draftInput.value.trim().length > 0 ||
           state.pendingAttachments.length > 0 ||
           Boolean(hasTerminal)
-        els.btnSend.disabled = state.sending || !hasPayload
+        els.btnSend.disabled = state.sending || state.syncing || !hasPayload
         els.btnAttach.disabled = state.sending
         renderWorkspaceToggle()
         renderTerminalToggle()
@@ -2212,7 +2214,33 @@
         }
       }
 
+      // Drafts and attachment bytes stay in this panel only.
+      const drafts = new Map()
+      let composerKey = ''
+      function chatKey(cfg) {
+        return JSON.stringify([cfg.serverUrl, cfg.sessionKey])
+      }
+
+      function switchComposer() {
+        const key = chatKey(state.snapshot.config)
+        if (key === composerKey) return
+        if (composerKey && (els.draftInput.value || state.pendingAttachments.length)) {
+          drafts.set(composerKey, { text: els.draftInput.value, files: state.pendingAttachments })
+        }
+        composerKey = key
+        const draft = drafts.get(key)
+        drafts.delete(key)
+        els.draftInput.value = draft?.text || ''
+        state.pendingAttachments = draft?.files || []
+        state.includeTerminalOutput = false
+        state.attachError = ''
+        state.externalStreamingText = ''
+        state.streamingText = ''
+        autoResizeComposer()
+      }
+
       function renderAll(forceScroll = false) {
+        switchComposer()
         renderStatus()
         renderSessions()
         renderMessages(forceScroll)
@@ -2358,7 +2386,7 @@
             Array.isArray(state.snapshot.workspace.terminals) &&
             state.snapshot.workspace.terminals.length > 0
         )
-        if ((!text && pending.length === 0 && !attachTerminal) || state.sending) return
+        if ((!text && pending.length === 0 && !attachTerminal) || state.sending || state.syncing) return
 
         const payloadAttachments = pending.map((item) => ({
           fileName: item.fileName,
