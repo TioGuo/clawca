@@ -10,6 +10,8 @@ export interface ClawcaConfigView {
   model: string
   timeoutSeconds: number
   hasToken: boolean
+  hasDeviceToken: boolean
+  deviceIdShort: string | null
 }
 
 export interface ClawcaConfigPatch {
@@ -49,6 +51,7 @@ declare module 'orca' {
   interface PluginRequests {
     'clawca.state': { output: ClawcaSnapshot }
     'clawca.saveConfig': { input: ClawcaConfigPatch; output: ClawcaSnapshot }
+    'clawca.connectWithSetupCode': { input: { setupCode: string }; output: ClawcaSnapshot }
     'clawca.clearToken': { output: ClawcaSnapshot }
     'clawca.testConnection': { output: ConnectionState }
     'clawca.sendMessage': { input: { text: string }; output: ClawcaSnapshot }

@@ -5,6 +5,7 @@ import {
   Button,
   Callout,
   Card,
+  Collapsible,
   EmptyState,
   Heading,
   IconButton,
@@ -38,14 +39,16 @@ const DEFAULT_CONFIG: ClawcaConfigView = {
   sessionKey: 'agent:main:main',
   model: 'openclaw:main',
   timeoutSeconds: 60,
-  hasToken: false
+  hasToken: false,
+  hasDeviceToken: false,
+  deviceIdShort: null
 }
 
 const DEFAULT_CONNECTION: ConnectionState = {
   status: 'unconfigured',
   activeProtocol: null,
   latencyMs: null,
-  detail: '尚未配置云端 OpenClaw 地址',
+  detail: '尚未配置云端 OpenClaw 地址（可直接粘贴设置码一键配对）',
   checkedAt: null
 }
 
@@ -57,13 +60,15 @@ const snapshotAtom = atom<ClawcaSnapshot>({
 
 const activeTabAtom = atom<'chat' | 'settings'>('clawca.tab', 'chat')
 const draftAtom = atom('clawca.draft', '')
+const setupCodeDraftAtom = atom('')
 const streamingTextAtom = atom<string | null>(null)
 const sendingAtom = atom(false)
 const testingAtom = atom(false)
+const pairingAtom = atom(false)
 const savingAtom = atom(false)
 const noticeAtom = atom<{ tone: 'success' | 'danger' | 'neutral'; text: string } | null>(null)
 
-// Settings form draft atoms (kept separate so typing never mutates saved state before pressing Save).
+// Manual settings form draft atoms.
 const formUrlAtom = atom('clawca.form.url', '')
 const formTokenAtom = atom('')
 const formProtocolAtom = atom<OpenClawProtocol>('clawca.form.protocol', 'auto')
@@ -94,6 +99,7 @@ function statusBadgeMeta(connection: ConnectionState): {
   tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
   label: string
 } {
+  if (read(pairingAtom)) return { tone: 'accent', label: '配对中' }
   if (read(sendingAtom)) return { tone: 'accent', label: '回复中' }
   if (read(testingAtom)) return { tone: 'accent', label: '测试中' }
   switch (connection.status) {
@@ -116,6 +122,34 @@ async function refreshState(): Promise<void> {
   applySnapshot(next, true)
   if (!next.config.serverUrl) {
     set(activeTabAtom, 'settings')
+  }
+}
+
+async function connectWithSetupCode(): Promise<void> {
+  const code = read(setupCodeDraftAtom).trim()
+  if (!code || read(pairingAtom)) return
+  set(pairingAtom, true)
+  set(noticeAtom, null)
+  try {
+    const next = await plugin.request(
+      'clawca.connectWithSetupCode',
+      { setupCode: code },
+      { timeoutMs: 45_000 }
+    )
+    applySnapshot(next, true)
+    if (next.connection.status === 'connected') {
+      set(setupCodeDraftAtom, '')
+      set(noticeAtom, { tone: 'success', text: next.connection.detail })
+    } else {
+      set(noticeAtom, { tone: 'danger', text: next.connection.detail })
+    }
+  } catch (err) {
+    set(noticeAtom, {
+      tone: 'danger',
+      text: err instanceof Error ? err.message : String(err)
+    })
+  } finally {
+    set(pairingAtom, false)
   }
 }
 
@@ -177,7 +211,7 @@ async function clearSavedToken(): Promise<void> {
     const next = await plugin.request('clawca.clearToken')
     set(formTokenAtom, '')
     applySnapshot(next, true)
-    set(noticeAtom, { tone: 'neutral', text: '已从系统钥匙串清除 Token' })
+    set(noticeAtom, { tone: 'neutral', text: '已从系统钥匙串清除 Token 与设备配对凭据' })
   } finally {
     set(savingAtom, false)
   }
@@ -235,10 +269,10 @@ function ChatTabView(snapshot: ClawcaSnapshot) {
       <EmptyState
         icon="cloud"
         title="连接你的云端 OpenClaw"
-        description="填上云端 OpenClaw 地址和 Token，就能直接在 Orca 里和它对话。"
+        description="粘贴 OpenClaw「连接设备」里的设置码，或手动填地址和 Token 即可开聊。"
       >
-        <Button icon="settings" onPress={() => set(activeTabAtom, 'settings')}>
-          去配置连接
+        <Button icon="link" onPress={() => set(activeTabAtom, 'settings')}>
+          去配对 / 配置
         </Button>
       </EmptyState>
     )
@@ -344,6 +378,8 @@ function ChatTabView(snapshot: ClawcaSnapshot) {
 }
 
 function SettingsTabView(snapshot: ClawcaSnapshot) {
+  const setupCode = read(setupCodeDraftAtom)
+  const pairing = read(pairingAtom)
   const serverUrl = read(formUrlAtom)
   const tokenDraft = read(formTokenAtom)
   const protocol = read(formProtocolAtom)
@@ -356,13 +392,91 @@ function SettingsTabView(snapshot: ClawcaSnapshot) {
   return (
     <Stack gap="md">
       <Card
-        title="云端 OpenClaw 连接"
-        description="Token 使用系统钥匙串加密保存，不写入明文配置。"
+        title="设置码一键连接（推荐）"
+        description="在 OpenClaw「设置 → 设备 → 连接设备」点「复制设置码」，粘贴到下方即可自动配对并加密保存设备凭据。"
+      >
+        <Stack gap="sm">
+          {snapshot.config.hasDeviceToken ? (
+            <Row justify="between" align="center">
+              <Badge tone="success">
+                已配对设备{snapshot.config.deviceIdShort ? ` · ${snapshot.config.deviceIdShort}` : ''}
+              </Badge>
+              <Button
+                variant="ghost"
+                tone="danger"
+                size="xs"
+                disabled={saving || pairing}
+                onPress={() => void clearSavedToken()}
+              >
+                解除配对
+              </Button>
+            </Row>
+          ) : null}
+
+          <Textarea
+            label="OpenClaw 设置码"
+            placeholder="粘贴 eyJ1cmwi... 或 oc-pair://..."
+            rows={3}
+            value={setupCode}
+            disabled={pairing}
+            onChange={(v) => set(setupCodeDraftAtom, v)}
+            onSubmit={() => void connectWithSetupCode()}
+          />
+
+          <Row gap="xs" wrap>
+            <Button
+              tone="accent"
+              size="sm"
+              icon="link"
+              disabled={pairing || setupCode.trim().length === 0}
+              onPress={() => void connectWithSetupCode()}
+            >
+              {pairing ? '配对连接中...' : '使用设置码连接'}
+            </Button>
+          </Row>
+        </Stack>
+      </Card>
+
+      {notice ? (
+        <Callout
+          tone={notice.tone === 'success' ? 'success' : notice.tone === 'danger' ? 'danger' : 'neutral'}
+          title={notice.tone === 'success' ? '连接成功' : notice.tone === 'danger' ? '连接状态' : '提示'}
+        >
+          <Stack gap="xs">
+            <Text size="xs">{notice.text}</Text>
+            {notice.tone === 'success' ? (
+              <Row>
+                <Button size="xs" tone="accent" icon="bot" onPress={() => set(activeTabAtom, 'chat')}>
+                  开始对话
+                </Button>
+              </Row>
+            ) : null}
+          </Stack>
+        </Callout>
+      ) : (
+        <Callout
+          tone={
+            snapshot.connection.status === 'connected'
+              ? 'success'
+              : snapshot.connection.status === 'error'
+                ? 'danger'
+                : 'neutral'
+          }
+          title="当前状态"
+        >
+          <Text size="xs">{snapshot.connection.detail}</Text>
+        </Callout>
+      )}
+
+      <Collapsible
+        title="手动填写地址 / Token / 协议"
+        description="高级选项：直接配置 Gateway 地址、Token、会话 Key 或 HTTP 模型名"
+        defaultOpen={false}
       >
         <Stack gap="sm">
           <Input
             label="OpenClaw 地址"
-            placeholder="https://openclaw.example.com 或 http://IP:18789"
+            placeholder="https://openclaw.example.com 或 wss://..."
             value={serverUrl}
             disabled={saving}
             onChange={(v) => set(formUrlAtom, v)}
@@ -375,7 +489,7 @@ function SettingsTabView(snapshot: ClawcaSnapshot) {
                 : 'Gateway Token'
             }
             type="password"
-            placeholder={snapshot.config.hasToken ? '已加密保存，输入新值可覆盖' : '粘贴你的 OpenClaw Token'}
+            placeholder={snapshot.config.hasToken ? '已加密保存，输入新值可覆盖' : '可选：粘贴固定 Gateway Token'}
             value={tokenDraft}
             disabled={saving}
             onChange={(v) => set(formTokenAtom, v)}
@@ -427,7 +541,7 @@ function SettingsTabView(snapshot: ClawcaSnapshot) {
             >
               仅保存
             </Button>
-            {snapshot.config.hasToken ? (
+            {snapshot.config.hasToken || snapshot.config.hasDeviceToken ? (
               <Button
                 variant="ghost"
                 tone="danger"
@@ -435,43 +549,12 @@ function SettingsTabView(snapshot: ClawcaSnapshot) {
                 disabled={saving}
                 onPress={() => void clearSavedToken()}
               >
-                清除 Token
+                清除凭据
               </Button>
             ) : null}
           </Row>
         </Stack>
-      </Card>
-
-      {notice ? (
-        <Callout
-          tone={notice.tone === 'success' ? 'success' : notice.tone === 'danger' ? 'danger' : 'neutral'}
-          title={notice.tone === 'success' ? '连接成功' : notice.tone === 'danger' ? '连接状态' : '提示'}
-        >
-          <Stack gap="xs">
-            <Text size="xs">{notice.text}</Text>
-            {notice.tone === 'success' ? (
-              <Row>
-                <Button size="xs" tone="accent" icon="bot" onPress={() => set(activeTabAtom, 'chat')}>
-                  开始对话
-                </Button>
-              </Row>
-            ) : null}
-          </Stack>
-        </Callout>
-      ) : (
-        <Callout
-          tone={
-            snapshot.connection.status === 'connected'
-              ? 'success'
-              : snapshot.connection.status === 'error'
-                ? 'danger'
-                : 'neutral'
-          }
-          title="当前状态"
-        >
-          <Text size="xs">{snapshot.connection.detail}</Text>
-        </Callout>
-      )}
+      </Collapsible>
     </Stack>
   )
 }
@@ -494,7 +577,7 @@ export default function ClawcaPanel() {
           tooltip="测试云端 OpenClaw 连接"
           size="sm"
           variant="ghost"
-          disabled={!snapshot.config.serverUrl || read(testingAtom)}
+          disabled={!snapshot.config.serverUrl || read(testingAtom) || read(pairingAtom)}
           onPress={() => void testConnection()}
         />
       </Row>

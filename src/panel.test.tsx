@@ -2,7 +2,7 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import type { ClawcaSnapshot } from './protocol'
 
-test('renders settings when unconfigured, then sends chat after configuring', async () => {
+test('pairs via setup code and chats with cloud OpenClaw', async () => {
   let state: ClawcaSnapshot = {
     config: {
       serverUrl: '',
@@ -10,7 +10,9 @@ test('renders settings when unconfigured, then sends chat after configuring', as
       sessionKey: 'agent:main:main',
       model: 'openclaw:main',
       timeoutSeconds: 60,
-      hasToken: false
+      hasToken: false,
+      hasDeviceToken: false,
+      deviceIdShort: null
     },
     connection: {
       status: 'unconfigured',
@@ -25,36 +27,26 @@ test('renders settings when unconfigured, then sends chat after configuring', as
   const host = mockHost({
     requests: {
       'clawca.state': () => state,
-      'clawca.saveConfig': (patch) => {
+      'clawca.connectWithSetupCode': ({ setupCode }) => {
+        assert.equal(setupCode, 'eyJ1cmwiOiJ3c3M6Ly9jbG91ZC50ZXN0In0')
         state = {
           ...state,
           config: {
             ...state.config,
-            serverUrl: patch.serverUrl ?? state.config.serverUrl,
-            hasToken: Boolean(patch.token) || state.config.hasToken
+            serverUrl: 'wss://cloud.test',
+            protocol: 'gateway-ws',
+            hasDeviceToken: true,
+            deviceIdShort: 'abcdef123456'
           },
-          connection: {
-            status: 'idle',
-            activeProtocol: null,
-            latencyMs: null,
-            detail: '已保存地址',
-            checkedAt: null
-          }
-        }
-        return state
-      },
-      'clawca.testConnection': () => {
-        state = {
-          ...state,
           connection: {
             status: 'connected',
             activeProtocol: 'gateway-ws',
-            latencyMs: 25,
-            detail: 'Gateway WebSocket 在线（25ms）',
+            latencyMs: 28,
+            detail: '设置码配对成功（wss://cloud.test，28ms）',
             checkedAt: Date.now()
           }
         }
-        return state.connection
+        return state
       },
       'clawca.sendMessage': ({ text }) => {
         state = {
@@ -84,11 +76,12 @@ test('renders settings when unconfigured, then sends chat after configuring', as
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
 
-  await view.type({ label: 'OpenClaw 地址' }, 'https://cloud.openclaw.test')
-  await view.press({ text: '保存并测试连接' })
+  await view.type({ label: 'OpenClaw 设置码' }, 'eyJ1cmwiOiJ3c3M6Ly9jbG91ZC50ZXN0In0')
+  await view.press({ text: '使用设置码连接' })
   assert.equal(state.connection.status, 'connected')
+  assert.equal(state.config.hasDeviceToken, true)
 
-  await view.select({ label: 'Clawca 视图' }, 'chat')
+  await view.press({ text: '开始对话' })
   await view.type({ label: '发送给云端 OpenClaw' }, '你好爪卡')
   await view.press({ text: '发送' })
 

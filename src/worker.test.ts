@@ -1,7 +1,25 @@
+import crypto from 'node:crypto'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { buildDeviceAuthPayload } from './setup-code'
 import { createWorkerActivator } from './worker'
 
 type Listener = (event: Record<string, unknown>) => void
+
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
+
+function verifyEd25519(publicKeyBase64Url: string, payload: string, signatureBase64Url: string): boolean {
+  const pubKey = crypto.createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(publicKeyBase64Url, 'base64url')]),
+    type: 'spki',
+    format: 'der'
+  })
+  return crypto.verify(
+    null,
+    Buffer.from(payload, 'utf8'),
+    pubKey,
+    Buffer.from(signatureBase64Url, 'base64url')
+  )
+}
 
 function createMockWebSocketClass(
   responder: (frame: Record<string, unknown>, emit: (obj: unknown) => void) => void
@@ -28,7 +46,7 @@ function createMockWebSocketClass(
           data: JSON.stringify({
             type: 'event',
             event: 'connect.challenge',
-            payload: { nonce: 'abc', ts: Date.now() }
+            payload: { nonce: 'nonce-123', ts: 1766193600000 }
           })
         })
       })
@@ -72,26 +90,82 @@ function createMockWebSocketClass(
   } as unknown as typeof WebSocket
 }
 
-test('saves config & secret token and chats via OpenClaw Gateway WebSocket', async () => {
+test('pairs via OpenClaw setup code with verified Ed25519 signature and chats using deviceToken', async () => {
+  const seenAuths: Record<string, unknown>[] = []
   const FakeWS = createMockWebSocketClass((frame, emit) => {
     if (frame.method === 'connect') {
-      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      const params = frame.params as {
+        client: { id: string; mode: string }
+        role: string
+        scopes: string[]
+        auth?: Record<string, string>
+        device: { id: string; publicKey: string; signature: string; signedAt: number; nonce: string }
+      }
+      assert.equal(params.client.id, 'gateway-client')
+      assert.equal(params.client.mode, 'backend')
+      seenAuths.push(params.auth ?? {})
+
+      const sigToken = params.auth?.bootstrapToken ?? params.auth?.deviceToken ?? params.auth?.token ?? ''
+      const expectedPayload = buildDeviceAuthPayload({
+        deviceId: params.device.id,
+        clientId: params.client.id,
+        clientMode: params.client.mode,
+        role: params.role,
+        scopes: params.scopes,
+        signedAtMs: params.device.signedAt,
+        token: sigToken,
+        nonce: params.device.nonce
+      })
+      assert.equal(
+        verifyEd25519(params.device.publicKey, expectedPayload, params.device.signature),
+        true
+      )
+
+      if (params.auth?.bootstrapToken === 'boot-xyz') {
+        emit({
+          type: 'res',
+          id: frame.id,
+          ok: true,
+          payload: {
+            protocol: 3,
+            auth: {
+              deviceToken: 'dev-tok-999',
+              scopes: ['operator.read', 'operator.write']
+            }
+          }
+        })
+        return
+      }
+      if (params.auth?.deviceToken === 'dev-tok-999') {
+        emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+        return
+      }
+      emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unauthorized' } })
       return
     }
     if (frame.method === 'chat.send') {
-      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-1' } })
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-pair' } })
       emit({
         type: 'event',
         event: 'chat',
-        payload: { runId: 'run-1', state: 'delta', message: { content: '你好，' } }
+        payload: { runId: 'run-pair', state: 'delta', message: { content: '配对' } }
       })
       emit({
         type: 'event',
         event: 'chat',
-        payload: { runId: 'run-1', state: 'final', message: { content: '你好，我是云端 OpenClaw！' } }
+        payload: { runId: 'run-pair', state: 'final', message: { content: '配对成功，云端 OpenClaw 已就绪！' } }
       })
     }
   })
+
+  const setupCode = Buffer.from(
+    JSON.stringify({
+      url: 'wss://cloud.openclaw.test',
+      bootstrapToken: 'boot-xyz',
+      expiresAtMs: Date.now() + 60_000
+    }),
+    'utf8'
+  ).toString('base64url')
 
   const host = mockHost()
   const worker = await mountWorker(
@@ -99,28 +173,20 @@ test('saves config & secret token and chats via OpenClaw Gateway WebSocket', asy
     { host }
   )
 
-  const saved = await worker.request('clawca.saveConfig', {
-    serverUrl: 'https://cloud.openclaw.test',
-    protocol: 'gateway-ws',
-    token: 'secret-token-123'
-  })
-  assert.equal(saved.config.serverUrl, 'https://cloud.openclaw.test')
-  assert.equal(saved.config.hasToken, true)
-  assert.equal(host.data().secrets['openclaw.token'], 'secret-token-123')
+  const paired = await worker.request('clawca.connectWithSetupCode', { setupCode })
+  assert.equal(paired.connection.status, 'connected')
+  assert.equal(paired.config.serverUrl, 'wss://cloud.openclaw.test')
+  assert.equal(paired.config.hasDeviceToken, true)
+  assert.equal(host.data().secrets['openclaw.deviceToken'], 'dev-tok-999')
 
-  const conn = await worker.request('clawca.testConnection')
-  assert.equal(conn.status, 'connected')
-  assert.equal(conn.activeProtocol, 'gateway-ws')
-
-  const afterSend = await worker.request('clawca.sendMessage', { text: '在吗？' })
+  const afterSend = await worker.request('clawca.sendMessage', { text: '测试设置码配对' })
   assert.equal(afterSend.messages.length, 2)
-  assert.equal(afterSend.messages[0]?.role, 'user')
-  assert.equal(afterSend.messages[1]?.content, '你好，我是云端 OpenClaw！')
-  assert.equal(afterSend.messages[1]?.protocol, 'gateway-ws')
+  assert.equal(afterSend.messages[1]?.content, '配对成功，云端 OpenClaw 已就绪！')
+  assert.deepEqual(seenAuths, [{ bootstrapToken: 'boot-xyz' }, { deviceToken: 'dev-tok-999' }])
 
   const streamEvents = worker.posts.filter((p) => p.event === 'clawca.stream')
   assert.equal(streamEvents.length, 1)
-  assert.equal((streamEvents[0]?.payload as { text: string }).text, '你好，')
+  assert.equal((streamEvents[0]?.payload as { text: string }).text, '配对')
 
   const cleared = await worker.request('clawca.clearChat')
   assert.equal(cleared.messages.length, 0)
