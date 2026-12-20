@@ -1,0 +1,120 @@
+{
+  "manifestVersion": 2,
+  "id": "clawca",
+  "name": "Clawca",
+  "version": "0.2.0",
+  "description": "Chat with your cloud OpenClaw inside Orca. Where claws meet fins. — Clawca by youtiaostudio",
+  "author": {
+    "name": "youtiaostudio",
+    "url": "https://github.com/TioGuo/clawca"
+  },
+  "repository": "https://github.com/TioGuo/clawca",
+  "homepage": "https://github.com/TioGuo/clawca",
+  "license": "MIT",
+  "icon": "assets/brand/clawca/web/icon-512.png",
+  "cover": {
+    "path": "assets/brand/clawca/png/clawca-cover.png",
+    "alt": "Clawca — OpenClaw x Orca by youtiaostudio"
+  },
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "chat",
+        "title": "Clawca",
+        "icon": {
+          "path": "M203 101 C196 125 110 99 110 145 C110 176 129 193 151 196 L155 231 C77 249 11 197 11 132 Q11 94 41 64 Q43 48 25 27 Q20 16 33 16 Q67 16 95 39 C148 21 218 46 203 101 Z M104 85 C118 61 146 53 157 63 C166 75 120 103 106 96 Q100 94 104 85 Z M174 231 C155 184 172 141 215 132 L201 175 L245 153 Q255 216 174 231 Z",
+          "viewBox": "0 0 256 256",
+          "mode": "fill"
+        },
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "clawca.ping",
+        "title": "Clawca: Test Cloud OpenClaw Connection",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "clawca-status",
+        "text": "Clawca",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Clawca — 测试云端 OpenClaw 连接状态",
+        "command": "clawca.ping"
+      }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "OpenClaw 服务地址",
+        "description": "云端 OpenClaw Gateway 地址（支持 https://、http://、wss://、ws://）",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://openclaw.example.com"
+      },
+      {
+        "key": "protocol",
+        "title": "连接协议",
+        "description": "默认自动检测（优先 Gateway WebSocket，失败时自动回退 OpenAI 兼容 HTTP）",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "gateway-ws",
+          "openai-http"
+        ],
+        "enumLabels": [
+          "自动检测（WS 优先 / HTTP 回退）",
+          "OpenClaw Gateway WebSocket",
+          "OpenAI 兼容 HTTP (/v1/chat/completions)"
+        ]
+      },
+      {
+        "key": "sessionKey",
+        "title": "Gateway 会话 Key",
+        "description": "OpenClaw Gateway WebSocket 模式使用的 sessionKey",
+        "type": "string",
+        "default": "agent:main:main",
+        "placeholder": "agent:main:main"
+      },
+      {
+        "key": "model",
+        "title": "HTTP 模型名",
+        "description": "OpenAI 兼容 HTTP 接口使用的 model 字段",
+        "type": "string",
+        "default": "openclaw:main",
+        "placeholder": "openclaw:main"
+      },
+      {
+        "key": "timeoutSeconds",
+        "title": "请求超时（秒）",
+        "description": "单次对话或探测请求的超时时间",
+        "type": "integer",
+        "default": 60,
+        "minimum": 5,
+        "maximum": 120
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
