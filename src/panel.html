@@ -1147,6 +1147,11 @@
         <div id="chatApprovalBar" class="approval-bar hidden"></div>
 
         <div id="composer" class="composer hidden">
+          <div id="retryBar" class="row hidden" role="status">
+            <span id="retryHint" class="attach-error" style="flex:1;min-width:90px"></span>
+            <button id="retrySend" class="btn btn-xs" type="button">重试</button>
+            <button id="dismissRetry" class="icon-btn" type="button" aria-label="取消重试">×</button>
+          </div>
           <div id="attachStrip" class="attach-strip hidden"></div>
           <div id="attachError" class="attach-error hidden"></div>
           <input id="filePicker" type="file" multiple class="hidden" />
@@ -2215,6 +2220,7 @@
       }
 
       // Drafts and attachment bytes stay in this panel only.
+      const failedTurns = new Map()
       const drafts = new Map()
       let composerKey = ''
       function chatKey(cfg) {
@@ -2241,6 +2247,16 @@
 
       function renderAll(forceScroll = false) {
         switchComposer()
+        const retry = failedTurns.get(composerKey)
+        $('retryBar').classList.toggle('hidden', !retry || state.sending)
+        if (retry) {
+          $('retryHint').textContent = retry.terminal
+            ? '终端内容未保留，请重新勾选后发送。'
+            : '未确认送达，请先核对历史再重试。'
+          $('retrySend').classList.toggle('hidden', retry.terminal)
+          $('retrySend').textContent = retry.restored ? '重试' : '重试原消息'
+          $('retrySend').title = retry.text || '重发附件'
+        }
         renderStatus()
         renderSessions()
         renderMessages(forceScroll)
@@ -2377,11 +2393,21 @@
         }
       }
 
-      async function sendMessage() {
-        const text = els.draftInput.value.trim()
-        const pending = state.pendingAttachments.slice()
+      $('dismissRetry').onclick = () => {
+        failedTurns.delete(composerKey)
+        renderAll(false)
+      }
+      $('retrySend').onclick = () => {
+        const retry = failedTurns.get(composerKey)
+        if (retry && !retry.terminal) void sendMessage(retry.restored ? null : retry)
+      }
+
+      async function sendMessage(retry = null) {
+        const key = composerKey
+        const text = retry ? retry.text : els.draftInput.value.trim()
+        const pending = retry ? retry.files : state.pendingAttachments.slice()
         const attachTerminal = Boolean(
-          state.includeTerminalOutput &&
+          !retry && state.includeTerminalOutput &&
             state.snapshot.workspace &&
             Array.isArray(state.snapshot.workspace.terminals) &&
             state.snapshot.workspace.terminals.length > 0
@@ -2404,10 +2430,22 @@
         state.externalStreamingText = ''
         state.notice = null
         state.attachError = ''
-        state.pendingAttachments = []
-        state.includeTerminalOutput = false
-        els.draftInput.value = ''
-        autoResizeComposer()
+        if (!retry) {
+          state.pendingAttachments = []
+          state.includeTerminalOutput = false
+          els.draftInput.value = ''
+          autoResizeComposer()
+        }
+        failedTurns.delete(key)
+        const recover = () => {
+          const restored = key === composerKey && !els.draftInput.value && !state.pendingAttachments.length
+          if (restored) {
+            els.draftInput.value = text
+            state.pendingAttachments = pending
+            autoResizeComposer()
+          }
+          failedTurns.set(key, { text, files: pending, restored, terminal: attachTerminal })
+        }
         renderAll(true)
 
         try {
@@ -2417,20 +2455,23 @@
               text,
               ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {}),
               includeWorkspaceContext: Boolean(
-                state.includeWorkspaceContext && state.snapshot.workspace
+                !retry && state.includeWorkspaceContext && state.snapshot.workspace
               ),
               includeTerminalOutput: attachTerminal
             },
             { timeoutMs: 120_000 }
           )
+          if (chatKey(snapshot.config) !== key) return
+          const lastUser = [...snapshot.messages].reverse().find((m) => m.role === 'user')
+          if (lastUser?.failedSend) recover()
           if (previewUrls.some(Boolean)) {
-            const lastUser = [...snapshot.messages].reverse().find((m) => m.role === 'user')
             if (lastUser) {
               state.sentThumbnails.set(lastUser.id, previewUrls)
             }
           }
           state.snapshot = snapshot
         } catch (err) {
+          recover()
           state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
         } finally {
           state.sending = false
@@ -2763,6 +2804,7 @@
       els.btnStop.addEventListener('click', () => void stopGeneration())
       els.btnClearChat.addEventListener('click', async () => {
         const snapshot = await orca.plugin.request('clawca.clearChat')
+        failedTurns.delete(composerKey)
         state.sentThumbnails.clear()
         state.snapshot = snapshot
         renderAll(false)
