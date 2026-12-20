@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "clawca",
   "name": "Clawca",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Chat with your cloud OpenClaw inside Orca. Where claws meet fins. — Clawca by youtiaostudio",
   "author": {
     "name": "youtiaostudio",
@@ -17,7 +17,7 @@
     "alt": "Clawca — OpenClaw x Orca by youtiaostudio"
   },
   "engines": {
-    "orca": ">=1.4.274"
+    "orca": ">=1.4.291"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -32,8 +32,9 @@
           "viewBox": "0 0 256 256",
           "mode": "fill"
         },
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "commands": [

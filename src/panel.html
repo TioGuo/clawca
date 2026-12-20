@@ -1,0 +1,1526 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Clawca</title>
+    <style>
+      :root {
+        --bg: var(--orca-background, #141518);
+        --fg: var(--orca-foreground, #e8eaed);
+        --card: var(--orca-card, #1c1e24);
+        --muted: var(--orca-muted, #242730);
+        --muted-fg: var(--orca-muted-foreground, #9aa0aa);
+        --border: var(--orca-border, rgba(255, 255, 255, 0.1));
+        --input-border: var(--orca-input, rgba(255, 255, 255, 0.14));
+        --primary: var(--orca-primary, #68d9ff);
+        --primary-fg: var(--orca-primary-foreground, #0a2038);
+        --accent: var(--orca-accent, rgba(255, 255, 255, 0.08));
+        --danger: var(--orca-destructive, #ff493e);
+        --danger-fg: var(--orca-destructive-foreground, #ffffff);
+        --success: #34d399;
+        --warning: #fbbf24;
+        --radius: var(--orca-radius, 8px);
+        --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+        --font-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: rgba(128, 134, 145, 0.3);
+        border-radius: 999px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: rgba(128, 134, 145, 0.5);
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        width: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        line-height: 1.5;
+        overflow: hidden;
+      }
+
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        width: 100%;
+      }
+
+      /* Header */
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .brand-title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 500;
+        background: var(--muted);
+        color: var(--muted-fg);
+        white-space: nowrap;
+      }
+
+      .status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--muted-fg);
+      }
+
+      .status-pill.connected {
+        color: var(--success);
+      }
+      .status-pill.connected .status-dot {
+        background: var(--success);
+      }
+      .status-pill.error {
+        color: var(--danger);
+      }
+      .status-pill.error .status-dot {
+        background: var(--danger);
+      }
+      .status-pill.busy {
+        color: var(--primary);
+      }
+      .status-pill.busy .status-dot {
+        background: var(--primary);
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .tabs {
+        display: inline-flex;
+        background: var(--muted);
+        border-radius: 6px;
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .tab-btn {
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 9px;
+        border-radius: 5px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+
+      .tab-btn.active {
+        background: var(--card);
+        color: var(--fg);
+      }
+
+      .icon-btn {
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--muted-fg);
+        border-radius: 6px;
+        width: 26px;
+        height: 26px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        font-size: 13px;
+        padding: 0;
+      }
+
+      .icon-btn:hover:not(:disabled) {
+        background: var(--accent);
+        color: var(--fg);
+      }
+
+      .icon-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      /* Session bar */
+      .session-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border-bottom: 1px solid var(--border);
+        background: var(--card);
+        flex-shrink: 0;
+      }
+
+      .session-select {
+        flex: 1;
+        min-width: 0;
+        background: var(--bg);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 12px;
+        font-family: inherit;
+        outline: none;
+      }
+
+      .session-select:focus {
+        border-color: var(--primary);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        border: 1px solid var(--input-border);
+        background: var(--card);
+        color: var(--fg);
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: inherit;
+        white-space: nowrap;
+      }
+
+      .btn:hover:not(:disabled) {
+        background: var(--accent);
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: var(--primary);
+        color: var(--primary-fg);
+        border-color: transparent;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        filter: brightness(1.06);
+        background: var(--primary);
+      }
+
+      .btn-danger {
+        color: var(--danger);
+        border-color: rgba(255, 73, 62, 0.35);
+        background: rgba(255, 73, 62, 0.08);
+      }
+
+      .btn-danger:hover:not(:disabled) {
+        background: rgba(255, 73, 62, 0.16);
+      }
+
+      .btn-ghost {
+        border-color: transparent;
+        background: transparent;
+        color: var(--muted-fg);
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--accent);
+        color: var(--fg);
+      }
+
+      .btn-xs {
+        padding: 3px 7px;
+        font-size: 11px;
+      }
+
+      /* Views */
+      .view {
+        display: none;
+        flex: 1;
+        min-height: 0;
+        flex-direction: column;
+      }
+
+      .view.active {
+        display: flex;
+      }
+
+      /* Chat list */
+      .messages {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .empty {
+        margin: auto;
+        text-align: center;
+        max-width: 260px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted-fg);
+      }
+
+      .empty-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .empty-desc {
+        font-size: 12px;
+      }
+
+      .msg-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .msg-row.user {
+        align-items: flex-end;
+      }
+
+      .msg-row.assistant {
+        align-items: flex-start;
+      }
+
+      .msg-bubble {
+        max-width: 92%;
+        border-radius: var(--radius);
+        padding: 8px 11px;
+        word-break: break-word;
+      }
+
+      .msg-row.user .msg-bubble {
+        background: var(--muted);
+        color: var(--fg);
+        white-space: pre-wrap;
+      }
+
+      .msg-row.assistant .msg-bubble {
+        width: 100%;
+        max-width: 100%;
+        background: var(--card);
+        border: 1px solid var(--border);
+      }
+
+      .msg-row.error .msg-bubble {
+        width: 100%;
+        max-width: 100%;
+        background: rgba(255, 73, 62, 0.09);
+        border: 1px solid rgba(255, 73, 62, 0.35);
+        color: var(--danger);
+      }
+
+      .msg-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 4px;
+      }
+
+      .msg-author {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted-fg);
+      }
+
+      .msg-copy {
+        opacity: 0;
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 11px;
+        cursor: pointer;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+
+      .msg-bubble:hover .msg-copy,
+      .msg-copy:focus {
+        opacity: 1;
+      }
+
+      .msg-copy:hover {
+        background: var(--accent);
+        color: var(--fg);
+      }
+
+      /* Markdown body */
+      .md p {
+        margin: 0 0 8px 0;
+      }
+      .md p:last-child {
+        margin-bottom: 0;
+      }
+      .md h1,
+      .md h2,
+      .md h3 {
+        margin: 10px 0 6px 0;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      .md h1 {
+        font-size: 15px;
+      }
+      .md h2 {
+        font-size: 14px;
+      }
+      .md h3 {
+        font-size: 13px;
+      }
+      .md ul,
+      .md ol {
+        margin: 4px 0 8px 0;
+        padding-left: 18px;
+      }
+      .md li {
+        margin: 2px 0;
+      }
+      .md blockquote {
+        margin: 6px 0;
+        padding: 4px 10px;
+        border-left: 3px solid var(--primary);
+        color: var(--muted-fg);
+      }
+      .md code {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        background: var(--muted);
+        padding: 1px 4px;
+        border-radius: 4px;
+      }
+      .md a {
+        color: var(--primary);
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .code-wrap {
+        margin: 8px 0;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .code-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 4px 8px;
+        font-size: 11px;
+        color: var(--muted-fg);
+        background: var(--muted);
+        border-bottom: 1px solid var(--border);
+      }
+      .code-copy {
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 11px;
+        cursor: pointer;
+        padding: 1px 6px;
+        border-radius: 4px;
+      }
+      .code-copy:hover {
+        background: var(--accent);
+        color: var(--fg);
+      }
+      .code-wrap pre {
+        margin: 0;
+        padding: 8px 10px;
+        overflow-x: auto;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .code-wrap pre code {
+        background: transparent;
+        padding: 0;
+      }
+
+      .typing-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--muted-fg);
+        font-size: 12px;
+      }
+
+      /* Composer */
+      .composer {
+        border-top: 1px solid var(--border);
+        padding: 10px 12px;
+        background: var(--bg);
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .composer-input {
+        width: 100%;
+        min-height: 38px;
+        max-height: 140px;
+        resize: none;
+        background: var(--card);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: var(--radius);
+        padding: 8px 10px;
+        font-family: inherit;
+        font-size: 13px;
+        line-height: 1.45;
+        outline: none;
+      }
+
+      .composer-input:focus {
+        border-color: var(--primary);
+      }
+
+      .composer-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .hint {
+        font-size: 11px;
+        color: var(--muted-fg);
+      }
+
+      .composer-btns {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      /* Settings view */
+      .settings-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .card-title {
+        font-size: 13px;
+        font-weight: 600;
+        margin: 0;
+      }
+
+      .card-desc {
+        font-size: 12px;
+        color: var(--muted-fg);
+        margin: 0;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .field label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--fg);
+      }
+
+      .field input,
+      .field select,
+      .field textarea {
+        width: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: 6px;
+        padding: 7px 9px;
+        font-family: inherit;
+        font-size: 12.5px;
+        outline: none;
+      }
+
+      .field textarea {
+        resize: vertical;
+        min-height: 64px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+      }
+
+      .field input:focus,
+      .field select:focus,
+      .field textarea:focus {
+        border-color: var(--primary);
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .row-between {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .callout {
+        border-radius: var(--radius);
+        padding: 9px 11px;
+        font-size: 12px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .callout.success {
+        border-color: rgba(52, 211, 153, 0.4);
+        background: rgba(52, 211, 153, 0.08);
+      }
+
+      .callout.danger {
+        border-color: rgba(255, 73, 62, 0.4);
+        background: rgba(255, 73, 62, 0.08);
+        color: var(--danger);
+      }
+
+      details.manual-box {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 10px 12px;
+      }
+
+      details.manual-box summary {
+        cursor: pointer;
+        font-size: 12.5px;
+        font-weight: 600;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      details.manual-box summary::-webkit-details-marker {
+        display: none;
+      }
+
+      details.manual-box[open] summary {
+        margin-bottom: 10px;
+      }
+
+      .footer-note {
+        font-size: 11px;
+        color: var(--muted-fg);
+        text-align: center;
+        padding: 2px 0 6px;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <span class="brand-title">Clawca</span>
+          <span id="statusPill" class="status-pill">
+            <span class="status-dot"></span>
+            <span id="statusText">未配置</span>
+          </span>
+        </div>
+        <div class="header-actions">
+          <div class="tabs" role="tablist" aria-label="Clawca 视图">
+            <button id="tabChat" class="tab-btn active" role="tab" type="button">对话</button>
+            <button id="tabSettings" class="tab-btn" role="tab" type="button">连接配置</button>
+          </div>
+          <button
+            id="btnPing"
+            class="icon-btn"
+            type="button"
+            title="测试云端 OpenClaw 连接"
+            aria-label="测试云端连接"
+          >
+            ↻
+          </button>
+        </div>
+      </header>
+
+      <!-- Chat View -->
+      <section id="viewChat" class="view active">
+        <div id="sessionBar" class="session-bar hidden">
+          <select id="sessionSelect" class="session-select" aria-label="OpenClaw 历史会话"></select>
+          <button id="btnSyncHistory" class="btn btn-xs" type="button" title="从云端 OpenClaw 拉取最新会话与历史">
+            同步历史
+          </button>
+        </div>
+
+        <div id="messages" class="messages"></div>
+
+        <div id="composer" class="composer hidden">
+          <textarea
+            id="draftInput"
+            class="composer-input"
+            rows="1"
+            placeholder="发消息给云端 OpenClaw（Enter 发送，Shift+Enter 换行）"
+          ></textarea>
+          <div class="composer-bar">
+            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <div class="composer-btns">
+              <button id="btnClearChat" class="btn btn-ghost btn-xs" type="button">清空本地</button>
+              <button id="btnStop" class="btn btn-danger btn-xs hidden" type="button">停止</button>
+              <button id="btnSend" class="btn btn-primary btn-xs" type="button">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings View -->
+      <section id="viewSettings" class="view">
+        <div class="settings-scroll">
+          <div class="card">
+            <div class="row-between">
+              <h2 class="card-title">设置码一键连接（推荐）</h2>
+              <div id="pairedActions" class="row hidden">
+                <span id="pairedBadge" class="status-pill connected">已配对</span>
+                <button id="btnUnpair" class="btn btn-ghost btn-xs" type="button">解除配对</button>
+              </div>
+            </div>
+            <p class="card-desc">
+              在云端 OpenClaw 打开「设置 → 设备 → 连接设备 → 复制设置码」，粘贴到这里即可自动配对并拉取历史会话。
+            </p>
+            <div class="field">
+              <label for="setupCodeInput">OpenClaw 设置码</label>
+              <textarea
+                id="setupCodeInput"
+                placeholder="粘贴 eyJ1cmwi... 或 oc-pair://..."
+              ></textarea>
+            </div>
+            <div class="row">
+              <button id="btnPairCode" class="btn btn-primary" type="button">使用设置码连接</button>
+            </div>
+          </div>
+
+          <div id="settingsCallout" class="callout">
+            <div id="settingsCalloutText">尚未配置云端 OpenClaw 地址</div>
+            <div id="goChatWrap" class="row hidden">
+              <button id="btnGoChat" class="btn btn-primary btn-xs" type="button">开始对话</button>
+            </div>
+          </div>
+
+          <details id="manualDetails" class="manual-box">
+            <summary>
+              <span>手动填写地址 / Token / 协议</span>
+              <span class="hint">展开</span>
+            </summary>
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <div class="field">
+                <label for="urlInput">OpenClaw 地址</label>
+                <input id="urlInput" type="text" placeholder="https://openclaw.example.com 或 wss://..." />
+              </div>
+              <div class="field">
+                <label id="tokenLabel" for="tokenInput">Gateway Token</label>
+                <input id="tokenInput" type="password" placeholder="可选：粘贴固定 Gateway Token" />
+              </div>
+              <div class="field">
+                <label for="protocolSelect">连接协议</label>
+                <select id="protocolSelect">
+                  <option value="auto">自动检测（WS 优先 / HTTP 回退）</option>
+                  <option value="gateway-ws">OpenClaw Gateway WebSocket</option>
+                  <option value="openai-http">OpenAI 兼容 HTTP (/v1/chat/completions)</option>
+                </select>
+              </div>
+              <div id="sessionKeyField" class="field">
+                <label for="sessionKeyInput">Gateway 会话 Key</label>
+                <input id="sessionKeyInput" type="text" placeholder="agent:main:main" />
+              </div>
+              <div id="modelField" class="field">
+                <label for="modelInput">HTTP 模型名</label>
+                <input id="modelInput" type="text" placeholder="openclaw:main" />
+              </div>
+              <div class="row">
+                <button id="btnSaveAndTest" class="btn btn-primary" type="button">保存并测试连接</button>
+                <button id="btnSaveOnly" class="btn" type="button">仅保存</button>
+                <button id="btnClearCreds" class="btn btn-danger hidden" type="button">清除凭据</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="footer-note">Clawca by youtiaostudio · Where claws meet fins.</div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const state = {
+        snapshot: {
+          config: {
+            serverUrl: '',
+            protocol: 'auto',
+            sessionKey: 'agent:main:main',
+            model: 'openclaw:main',
+            timeoutSeconds: 60,
+            hasToken: false,
+            hasDeviceToken: false,
+            deviceIdShort: null
+          },
+          connection: {
+            status: 'unconfigured',
+            activeProtocol: null,
+            latencyMs: null,
+            detail: '尚未配置云端 OpenClaw 地址',
+            checkedAt: null
+          },
+          messages: [],
+          sessions: []
+        },
+        tab: 'chat',
+        sending: false,
+        syncing: false,
+        pairing: false,
+        testing: false,
+        streamingText: '',
+        notice: null,
+        didInitialSync: false
+      }
+
+      const $ = (id) => document.getElementById(id)
+      const els = {
+        statusPill: $('statusPill'),
+        statusText: $('statusText'),
+        tabChat: $('tabChat'),
+        tabSettings: $('tabSettings'),
+        btnPing: $('btnPing'),
+        viewChat: $('viewChat'),
+        viewSettings: $('viewSettings'),
+        sessionBar: $('sessionBar'),
+        sessionSelect: $('sessionSelect'),
+        btnSyncHistory: $('btnSyncHistory'),
+        messages: $('messages'),
+        composer: $('composer'),
+        draftInput: $('draftInput'),
+        btnClearChat: $('btnClearChat'),
+        btnStop: $('btnStop'),
+        btnSend: $('btnSend'),
+        pairedActions: $('pairedActions'),
+        pairedBadge: $('pairedBadge'),
+        btnUnpair: $('btnUnpair'),
+        setupCodeInput: $('setupCodeInput'),
+        btnPairCode: $('btnPairCode'),
+        settingsCallout: $('settingsCallout'),
+        settingsCalloutText: $('settingsCalloutText'),
+        goChatWrap: $('goChatWrap'),
+        btnGoChat: $('btnGoChat'),
+        urlInput: $('urlInput'),
+        tokenLabel: $('tokenLabel'),
+        tokenInput: $('tokenInput'),
+        protocolSelect: $('protocolSelect'),
+        sessionKeyField: $('sessionKeyField'),
+        sessionKeyInput: $('sessionKeyInput'),
+        modelField: $('modelField'),
+        modelInput: $('modelInput'),
+        btnSaveAndTest: $('btnSaveAndTest'),
+        btnSaveOnly: $('btnSaveOnly'),
+        btnClearCreds: $('btnClearCreds')
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
+      }
+
+      function renderInlineMarkdown(text) {
+        let html = escapeHtml(text)
+        const codeSpans = []
+        html = html.replace(/`([^`\n]+)`/g, (_m, code) => {
+          const idx = codeSpans.length
+          codeSpans.push(`<code>${code}</code>`)
+          return `\u0000CODE${idx}\u0000`
+        })
+        html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
+          return `<a href="${url}" data-ext-url="${url}">${label}</a>`
+        })
+        html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+        html = html.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx) => codeSpans[Number(idx)] || '')
+        return html
+      }
+
+      function renderMarkdown(markdown) {
+        const source = String(markdown || '').replace(/\r\n/g, '\n')
+        const blocks = []
+        const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g
+        let lastIndex = 0
+        let match
+        while ((match = fenceRe.exec(source)) !== null) {
+          if (match.index > lastIndex) {
+            blocks.push({ type: 'text', value: source.slice(lastIndex, match.index) })
+          }
+          blocks.push({ type: 'code', lang: match[1] || 'code', value: match[2].replace(/\n$/, '') })
+          lastIndex = fenceRe.lastIndex
+        }
+        if (lastIndex < source.length) {
+          blocks.push({ type: 'text', value: source.slice(lastIndex) })
+        }
+
+        return blocks
+          .map((block) => {
+            if (block.type === 'code') {
+              const escapedCode = escapeHtml(block.value)
+              return `<div class="code-wrap"><div class="code-head"><span>${escapeHtml(block.lang)}</span><button class="code-copy" type="button" data-copy-code="1">复制</button></div><pre><code>${escapedCode}</code></pre></div>`
+            }
+            const lines = block.value.split('\n')
+            const out = []
+            let listType = null
+            const closeList = () => {
+              if (listType) {
+                out.push(`</${listType}>`)
+                listType = null
+              }
+            }
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed) {
+                closeList()
+                continue
+              }
+              const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
+              if (hMatch) {
+                closeList()
+                const level = hMatch[1].length
+                out.push(`<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`)
+                continue
+              }
+              const bqMatch = trimmed.match(/^>\s?(.*)$/)
+              if (bqMatch) {
+                closeList()
+                out.push(`<blockquote>${renderInlineMarkdown(bqMatch[1])}</blockquote>`)
+                continue
+              }
+              const ulMatch = trimmed.match(/^[-*]\s+(.+)$/)
+              if (ulMatch) {
+                if (listType !== 'ul') {
+                  closeList()
+                  listType = 'ul'
+                  out.push('<ul>')
+                }
+                out.push(`<li>${renderInlineMarkdown(ulMatch[1])}</li>`)
+                continue
+              }
+              const olMatch = trimmed.match(/^\d+\.\s+(.+)$/)
+              if (olMatch) {
+                if (listType !== 'ol') {
+                  closeList()
+                  listType = 'ol'
+                  out.push('<ol>')
+                }
+                out.push(`<li>${renderInlineMarkdown(olMatch[1])}</li>`)
+                continue
+              }
+              closeList()
+              out.push(`<p>${renderInlineMarkdown(line)}</p>`)
+            }
+            closeList()
+            return out.join('')
+          })
+          .join('')
+      }
+
+      async function copyText(text, triggerBtn) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text)
+          } else {
+            const ta = document.createElement('textarea')
+            ta.value = text
+            document.body.appendChild(ta)
+            ta.select()
+            document.execCommand('copy')
+            ta.remove()
+          }
+          if (triggerBtn) {
+            const prev = triggerBtn.textContent
+            triggerBtn.textContent = '已复制'
+            setTimeout(() => {
+              triggerBtn.textContent = prev
+            }, 1200)
+          }
+        } catch {
+          // Ignore clipboard refusal in restricted frames.
+        }
+      }
+
+      function autoResizeComposer() {
+        const el = els.draftInput
+        el.style.height = 'auto'
+        el.style.height = `${Math.min(140, Math.max(38, el.scrollHeight))}px`
+      }
+
+      function isNearBottom() {
+        const el = els.messages
+        return el.scrollHeight - el.scrollTop - el.clientHeight < 64
+      }
+
+      function scrollToBottom() {
+        els.messages.scrollTop = els.messages.scrollHeight
+      }
+
+      function setTab(nextTab) {
+        state.tab = nextTab
+        els.tabChat.classList.toggle('active', nextTab === 'chat')
+        els.tabSettings.classList.toggle('active', nextTab === 'settings')
+        els.viewChat.classList.toggle('active', nextTab === 'chat')
+        els.viewSettings.classList.toggle('active', nextTab === 'settings')
+        if (nextTab === 'chat') {
+          scrollToBottom()
+          setTimeout(() => els.draftInput.focus(), 0)
+        }
+      }
+
+      function hydrateSettingsForm() {
+        const cfg = state.snapshot.config
+        els.urlInput.value = cfg.serverUrl || ''
+        els.protocolSelect.value = cfg.protocol || 'auto'
+        els.sessionKeyInput.value = cfg.sessionKey || 'agent:main:main'
+        els.modelInput.value = cfg.model || 'openclaw:main'
+        updateProtocolVisibility()
+      }
+
+      function updateProtocolVisibility() {
+        const proto = els.protocolSelect.value
+        els.sessionKeyField.classList.toggle('hidden', proto === 'openai-http')
+        els.modelField.classList.toggle('hidden', proto === 'gateway-ws')
+      }
+
+      function renderStatus() {
+        const conn = state.snapshot.connection
+        let cls = 'status-pill'
+        let text = '未配置'
+        if (state.pairing) {
+          cls += ' busy'
+          text = '配对中'
+        } else if (state.sending) {
+          cls += ' busy'
+          text = '回复中'
+        } else if (state.syncing) {
+          cls += ' busy'
+          text = '同步中'
+        } else if (state.testing) {
+          cls += ' busy'
+          text = '测试中'
+        } else if (conn.status === 'connected') {
+          cls += ' connected'
+          text = conn.activeProtocol === 'openai-http' ? 'HTTP 在线' : 'WS 在线'
+        } else if (conn.status === 'error') {
+          cls += ' error'
+          text = '连接失败'
+        } else if (conn.status === 'idle') {
+          text = '待测试'
+        }
+        els.statusPill.className = cls
+        els.statusText.textContent = text
+        els.btnPing.disabled = !state.snapshot.config.serverUrl || state.testing || state.pairing
+      }
+
+      function renderSessions() {
+        const cfg = state.snapshot.config
+        const showBar = Boolean(cfg.serverUrl) && cfg.protocol !== 'openai-http'
+        els.sessionBar.classList.toggle('hidden', !showBar)
+        if (!showBar) return
+
+        const activeKey = cfg.sessionKey || 'agent:main:main'
+        const list = Array.isArray(state.snapshot.sessions) ? state.snapshot.sessions : []
+        const hasActive = list.some((s) => s.key === activeKey)
+        const items = hasActive
+          ? list
+          : [{ key: activeKey, title: activeKey === 'agent:main:main' ? '主会话 (main)' : activeKey }, ...list]
+
+        els.sessionSelect.innerHTML = ''
+        for (const item of items) {
+          const opt = document.createElement('option')
+          opt.value = item.key
+          const shortTitle =
+            item.title && item.title !== item.key
+              ? `${item.title} (${item.key})`
+              : item.key
+          opt.textContent = shortTitle.length > 48 ? `${shortTitle.slice(0, 47)}…` : shortTitle
+          if (item.key === activeKey) opt.selected = true
+          els.sessionSelect.appendChild(opt)
+        }
+        els.sessionSelect.disabled = state.sending || state.syncing
+        els.btnSyncHistory.disabled = state.sending || state.syncing
+        els.btnSyncHistory.textContent = state.syncing ? '同步中...' : '同步历史'
+      }
+
+      function renderMessages(forceScroll = false) {
+        const shouldScroll = forceScroll || isNearBottom()
+        const cfg = state.snapshot.config
+        const msgs = Array.isArray(state.snapshot.messages) ? state.snapshot.messages : []
+
+        if (!cfg.serverUrl) {
+          els.composer.classList.add('hidden')
+          els.messages.innerHTML = `
+            <div class="empty">
+              <div class="empty-title">连接你的云端 OpenClaw</div>
+              <div class="empty-desc">粘贴 OpenClaw「连接设备」里的设置码，即可自动配对并载入历史会话。</div>
+              <button id="emptyGoSettings" class="btn btn-primary" type="button">去配对 / 配置</button>
+            </div>
+          `
+          const btn = $('emptyGoSettings')
+          if (btn) btn.addEventListener('click', () => setTab('settings'))
+          return
+        }
+
+        els.composer.classList.remove('hidden')
+        els.btnClearChat.disabled = state.sending || msgs.length === 0
+        els.btnSend.disabled = state.sending || !els.draftInput.value.trim()
+        els.btnSend.classList.toggle('hidden', state.sending)
+        els.btnStop.classList.toggle('hidden', !state.sending)
+
+        if (msgs.length === 0 && !state.sending) {
+          els.messages.innerHTML = `
+            <div class="empty">
+              <div class="empty-title">开始和 OpenClaw 对话</div>
+              <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
+            </div>
+          `
+          return
+        }
+
+        const frag = document.createDocumentFragment()
+        for (const msg of msgs) {
+          const row = document.createElement('div')
+          row.className = `msg-row ${msg.error ? 'error' : msg.role}`
+
+          const bubble = document.createElement('div')
+          bubble.className = 'msg-bubble'
+
+          if (msg.role === 'user') {
+            bubble.textContent = msg.content
+          } else {
+            const head = document.createElement('div')
+            head.className = 'msg-head'
+            const author = document.createElement('span')
+            author.className = 'msg-author'
+            author.textContent = msg.error ? '错误' : 'OpenClaw'
+            const copyBtn = document.createElement('button')
+            copyBtn.className = 'msg-copy'
+            copyBtn.type = 'button'
+            copyBtn.textContent = '复制'
+            copyBtn.addEventListener('click', () => void copyText(msg.content, copyBtn))
+            head.appendChild(author)
+            head.appendChild(copyBtn)
+            bubble.appendChild(head)
+
+            const body = document.createElement('div')
+            if (msg.error) {
+              body.textContent = msg.content
+            } else {
+              body.className = 'md'
+              body.innerHTML = renderMarkdown(msg.content)
+            }
+            bubble.appendChild(body)
+          }
+
+          row.appendChild(bubble)
+          frag.appendChild(row)
+        }
+
+        if (state.sending) {
+          const row = document.createElement('div')
+          row.className = 'msg-row assistant'
+          const bubble = document.createElement('div')
+          bubble.className = 'msg-bubble'
+          bubble.innerHTML = `
+            <div class="msg-head">
+              <span class="msg-author">OpenClaw</span>
+            </div>
+          `
+          const body = document.createElement('div')
+          if (state.streamingText) {
+            body.className = 'md'
+            body.innerHTML = renderMarkdown(state.streamingText)
+          } else {
+            body.className = 'typing-dots'
+            body.textContent = '正在思考并等待云端 OpenClaw 回复...'
+          }
+          bubble.appendChild(body)
+          row.appendChild(bubble)
+          frag.appendChild(row)
+        }
+
+        els.messages.innerHTML = ''
+        els.messages.appendChild(frag)
+        if (shouldScroll) {
+          scrollToBottom()
+        }
+      }
+
+      function renderSettings() {
+        const cfg = state.snapshot.config
+        const conn = state.snapshot.connection
+        els.pairedActions.classList.toggle('hidden', !cfg.hasDeviceToken)
+        els.pairedBadge.textContent = cfg.deviceIdShort
+          ? `已配对 · ${cfg.deviceIdShort}`
+          : '已配对设备'
+        els.tokenLabel.textContent = cfg.hasToken
+          ? 'Gateway Token（已保存，留空保持不变）'
+          : 'Gateway Token'
+        els.btnClearCreds.classList.toggle('hidden', !cfg.hasToken && !cfg.hasDeviceToken)
+
+        els.btnPairCode.disabled = state.pairing || !els.setupCodeInput.value.trim()
+        els.btnPairCode.textContent = state.pairing ? '配对连接中...' : '使用设置码连接'
+        els.btnSaveAndTest.disabled = state.testing || !els.urlInput.value.trim()
+        els.btnSaveAndTest.textContent = state.testing ? '测试中...' : '保存并测试连接'
+
+        const calloutTone = state.notice
+          ? state.notice.tone
+          : conn.status === 'connected'
+            ? 'success'
+            : conn.status === 'error'
+              ? 'danger'
+              : 'neutral'
+        const calloutText = state.notice ? state.notice.text : conn.detail
+        els.settingsCallout.className = `callout ${calloutTone === 'neutral' ? '' : calloutTone}`
+        els.settingsCalloutText.textContent = calloutText
+        els.goChatWrap.classList.toggle('hidden', calloutTone !== 'success')
+      }
+
+      function renderAll(forceScroll = false) {
+        renderStatus()
+        renderSessions()
+        renderMessages(forceScroll)
+        renderSettings()
+      }
+
+      async function loadInitialState() {
+        const snapshot = await orca.plugin.request('clawca.state')
+        state.snapshot = snapshot
+        hydrateSettingsForm()
+        if (!snapshot.config.serverUrl) {
+          setTab('settings')
+        }
+        renderAll(true)
+
+        if (
+          !state.didInitialSync &&
+          snapshot.config.serverUrl &&
+          snapshot.config.protocol !== 'openai-http'
+        ) {
+          state.didInitialSync = true
+          void syncHistory()
+        }
+      }
+
+      async function syncHistory() {
+        if (state.syncing || !state.snapshot.config.serverUrl) return
+        state.syncing = true
+        renderStatus()
+        renderSessions()
+        try {
+          const snapshot = await orca.plugin.request('clawca.syncHistory', undefined, {
+            timeoutMs: 30_000
+          })
+          state.snapshot = snapshot
+          hydrateSettingsForm()
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.syncing = false
+          renderAll(true)
+        }
+      }
+
+      async function selectSession(sessionKey) {
+        if (state.syncing || state.sending) return
+        state.syncing = true
+        renderStatus()
+        renderSessions()
+        try {
+          const snapshot = await orca.plugin.request(
+            'clawca.selectSession',
+            { sessionKey },
+            { timeoutMs: 30_000 }
+          )
+          state.snapshot = snapshot
+          hydrateSettingsForm()
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.syncing = false
+          renderAll(true)
+        }
+      }
+
+      async function sendMessage() {
+        const text = els.draftInput.value.trim()
+        if (!text || state.sending) return
+        state.sending = true
+        state.streamingText = ''
+        state.notice = null
+        els.draftInput.value = ''
+        autoResizeComposer()
+        renderAll(true)
+        try {
+          const snapshot = await orca.plugin.request(
+            'clawca.sendMessage',
+            { text },
+            { timeoutMs: 120_000 }
+          )
+          state.snapshot = snapshot
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.sending = false
+          state.streamingText = ''
+          renderAll(true)
+          els.draftInput.focus()
+        }
+      }
+
+      async function stopGeneration() {
+        if (!state.sending) return
+        els.btnStop.disabled = true
+        try {
+          await orca.plugin.request('clawca.abortChat', undefined, { timeoutMs: 10_000 })
+        } catch {
+          // Best-effort abort.
+        } finally {
+          els.btnStop.disabled = false
+        }
+      }
+
+      async function connectWithSetupCode() {
+        const setupCode = els.setupCodeInput.value.trim()
+        if (!setupCode || state.pairing) return
+        state.pairing = true
+        state.notice = null
+        renderStatus()
+        renderSettings()
+        try {
+          const snapshot = await orca.plugin.request(
+            'clawca.connectWithSetupCode',
+            { setupCode },
+            { timeoutMs: 45_000 }
+          )
+          state.snapshot = snapshot
+          hydrateSettingsForm()
+          if (snapshot.connection.status === 'connected') {
+            els.setupCodeInput.value = ''
+            state.notice = { tone: 'success', text: snapshot.connection.detail }
+          } else {
+            state.notice = { tone: 'danger', text: snapshot.connection.detail }
+          }
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.pairing = false
+          renderAll(true)
+        }
+      }
+
+      async function testConnection() {
+        if (state.testing) return
+        state.testing = true
+        state.notice = null
+        renderStatus()
+        renderSettings()
+        try {
+          const conn = await orca.plugin.request('clawca.testConnection', undefined, {
+            timeoutMs: 35_000
+          })
+          state.snapshot = { ...state.snapshot, connection: conn }
+          state.notice = {
+            tone: conn.status === 'connected' ? 'success' : 'danger',
+            text: conn.detail
+          }
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.testing = false
+          renderAll(false)
+        }
+      }
+
+      async function saveManualSettings(alsoTest) {
+        state.notice = null
+        const token = els.tokenInput.value.trim()
+        const snapshot = await orca.plugin.request('clawca.saveConfig', {
+          serverUrl: els.urlInput.value.trim(),
+          protocol: els.protocolSelect.value,
+          sessionKey: els.sessionKeyInput.value.trim() || 'agent:main:main',
+          model: els.modelInput.value.trim() || 'openclaw:main',
+          ...(token ? { token } : {})
+        })
+        els.tokenInput.value = ''
+        state.snapshot = snapshot
+        hydrateSettingsForm()
+        if (alsoTest && snapshot.config.serverUrl) {
+          await testConnection()
+        } else {
+          state.notice = { tone: 'success', text: '连接配置已保存' }
+          renderAll(false)
+        }
+      }
+
+      async function clearCredentials() {
+        const snapshot = await orca.plugin.request('clawca.clearToken')
+        els.tokenInput.value = ''
+        state.snapshot = snapshot
+        hydrateSettingsForm()
+        state.notice = { tone: 'neutral', text: '已清除系统钥匙串中的凭据与配对状态' }
+        renderAll(false)
+      }
+
+      // Event bindings
+      els.tabChat.addEventListener('click', () => setTab('chat'))
+      els.tabSettings.addEventListener('click', () => setTab('settings'))
+      els.btnPing.addEventListener('click', () => void testConnection())
+      els.btnSyncHistory.addEventListener('click', () => void syncHistory())
+      els.sessionSelect.addEventListener('change', (e) => void selectSession(e.target.value))
+
+      els.draftInput.addEventListener('input', () => {
+        autoResizeComposer()
+        els.btnSend.disabled = state.sending || !els.draftInput.value.trim()
+      })
+
+      // Enter sends directly; Shift+Enter inserts a newline (IME safe!).
+      els.draftInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault()
+          void sendMessage()
+        }
+      })
+
+      els.btnSend.addEventListener('click', () => void sendMessage())
+      els.btnStop.addEventListener('click', () => void stopGeneration())
+      els.btnClearChat.addEventListener('click', async () => {
+        const snapshot = await orca.plugin.request('clawca.clearChat')
+        state.snapshot = snapshot
+        renderAll(false)
+      })
+
+      els.setupCodeInput.addEventListener('input', () => renderSettings())
+      els.setupCodeInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault()
+          void connectWithSetupCode()
+        }
+      })
+      els.btnPairCode.addEventListener('click', () => void connectWithSetupCode())
+      els.btnGoChat.addEventListener('click', () => setTab('chat'))
+      els.btnUnpair.addEventListener('click', () => void clearCredentials())
+      els.btnClearCreds.addEventListener('click', () => void clearCredentials())
+      els.urlInput.addEventListener('input', () => renderSettings())
+      els.protocolSelect.addEventListener('change', () => updateProtocolVisibility())
+      els.btnSaveAndTest.addEventListener('click', () => void saveManualSettings(true))
+      els.btnSaveOnly.addEventListener('click', () => void saveManualSettings(false))
+
+      // Delegate code block copy & external link clicks inside rendered markdown.
+      els.messages.addEventListener('click', (e) => {
+        const target = e.target
+        if (!(target instanceof HTMLElement)) return
+        if (target.dataset.copyCode) {
+          const codeEl = target.closest('.code-wrap')?.querySelector('pre code')
+          if (codeEl) void copyText(codeEl.textContent || '', target)
+          return
+        }
+        const link = target.closest('a[data-ext-url]')
+        if (link instanceof HTMLElement && link.dataset.extUrl) {
+          e.preventDefault()
+          void orca.shell.openExternal(link.dataset.extUrl)
+        }
+      })
+
+      // Live worker events
+      orca.plugin.on('clawca.stateChanged', (next) => {
+        state.snapshot = next
+        renderAll(false)
+      })
+
+      orca.plugin.on('clawca.stream', ({ text }) => {
+        if (state.sending) {
+          state.streamingText = text
+          renderMessages(false)
+        }
+      })
+
+      void loadInitialState()
+    </script>
+  </body>
+</html>

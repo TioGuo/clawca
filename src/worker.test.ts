@@ -143,12 +143,52 @@ test('pairs via OpenClaw setup code with verified Ed25519 signature and chats us
       emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unauthorized' } })
       return
     }
+    if (frame.method === 'sessions.list') {
+      emit({
+        type: 'res',
+        id: frame.id,
+        ok: true,
+        payload: {
+          sessions: [
+            { key: 'agent:main:main', derivedTitle: '主对话', updatedAt: 2000 },
+            { key: 'agent:main:work', label: '工作流规划', updatedAt: 1000 }
+          ]
+        }
+      })
+      return
+    }
+    if (frame.method === 'chat.history') {
+      const p = frame.params as { sessionKey: string }
+      const hist =
+        p.sessionKey === 'agent:main:work'
+          ? [
+              { id: 'h1', role: 'user', content: '昨天做到哪了？', timestamp: 1000 },
+              {
+                id: 'h2',
+                role: 'assistant',
+                content: [{ type: 'text', text: '昨天完成了部署。' }],
+                timestamp: 1001
+              }
+            ]
+          : []
+      emit({ type: 'res', id: frame.id, ok: true, payload: { messages: hist } })
+      return
+    }
+    if (frame.method === 'chat.abort') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+      return
+    }
     if (frame.method === 'chat.send') {
       emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-pair' } })
       emit({
         type: 'event',
         event: 'chat',
-        payload: { runId: 'run-pair', state: 'delta', message: { content: '配对' } }
+        payload: { runId: 'run-pair', state: 'delta', deltaText: '配对' }
+      })
+      emit({
+        type: 'event',
+        event: 'chat',
+        payload: { runId: 'run-pair', state: 'delta', deltaText: '成功' }
       })
       emit({
         type: 'event',
@@ -177,16 +217,29 @@ test('pairs via OpenClaw setup code with verified Ed25519 signature and chats us
   assert.equal(paired.connection.status, 'connected')
   assert.equal(paired.config.serverUrl, 'wss://cloud.openclaw.test')
   assert.equal(paired.config.hasDeviceToken, true)
+  assert.equal(paired.sessions.length, 2)
+  assert.equal(paired.sessions[0]?.title, '主对话')
   assert.equal(host.data().secrets['openclaw.deviceToken'], 'dev-tok-999')
 
+  const switched = await worker.request('clawca.selectSession', {
+    sessionKey: 'agent:main:work'
+  })
+  assert.equal(switched.config.sessionKey, 'agent:main:work')
+  assert.equal(switched.messages.length, 2)
+  assert.equal(switched.messages[1]?.content, '昨天完成了部署。')
+
   const afterSend = await worker.request('clawca.sendMessage', { text: '测试设置码配对' })
-  assert.equal(afterSend.messages.length, 2)
-  assert.equal(afterSend.messages[1]?.content, '配对成功，云端 OpenClaw 已就绪！')
-  assert.deepEqual(seenAuths, [{ bootstrapToken: 'boot-xyz' }, { deviceToken: 'dev-tok-999' }])
+  assert.equal(afterSend.messages.length, 4)
+  assert.equal(afterSend.messages[3]?.content, '配对成功，云端 OpenClaw 已就绪！')
+  assert.equal(seenAuths[0]?.bootstrapToken, 'boot-xyz')
+  assert.equal(seenAuths[seenAuths.length - 1]?.deviceToken, 'dev-tok-999')
 
   const streamEvents = worker.posts.filter((p) => p.event === 'clawca.stream')
-  assert.equal(streamEvents.length, 1)
-  assert.equal((streamEvents[0]?.payload as { text: string }).text, '配对')
+  assert.equal(streamEvents.length, 2)
+  assert.equal((streamEvents[1]?.payload as { text: string }).text, '配对成功')
+
+  const abortRes = await worker.request('clawca.abortChat')
+  assert.equal(abortRes.ok, true)
 
   const cleared = await worker.request('clawca.clearChat')
   assert.equal(cleared.messages.length, 0)
