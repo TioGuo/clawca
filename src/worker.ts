@@ -510,9 +510,14 @@ async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promi
 
 export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
-    const activeLocalRunIds = new Set<string>()
+    // Suppress replayed finals, including local replies echoed after a reconnect.
+    const recentRuns = new Set<string>()
+    const rememberRun = (runId: string) => {
+      recentRuns.add(runId)
+      if (recentRuns.size > 256) recentRuns.delete(recentRuns.values().next().value!)
+    }
     const externalStreams = new Map<string, string>()
-    let localSendInFlight = false
+    let sendsInFlight = 0
     let activeSessionKey = 'agent:main:main'
     let historyRefreshPending = false
     let teamEpoch = 0
@@ -553,11 +558,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         onEvent: (frame: GatewayFrame) => {
           if (frame.type !== 'event') return
           if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
-          if (localSendInFlight) return
+          if (sendsInFlight > 0) return
 
           const payload = frame.payload ?? {}
           const runId = typeof payload.runId === 'string' ? payload.runId : ''
-          if (runId && activeLocalRunIds.has(runId)) return
+          if (runId && recentRuns.has(runId)) return
 
           const eventSession =
             typeof payload.sessionKey === 'string' && payload.sessionKey.trim()
@@ -584,7 +589,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             latest = payload.text
           }
 
-          if (state === 'delta' || frame.event === 'chat.stream') {
+          if (state === 'delta' || (frame.event === 'chat.stream' && !state)) {
             if (latest) {
               externalStreams.set(streamKey, latest)
               orca.panels.post('clawca.stream', {
@@ -597,6 +602,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           }
 
           if (state === 'final' || state === 'done' || state === 'error' || state === 'aborted') {
+            if (runId) rememberRun(runId)
             const finalText = latest
             externalStreams.delete(streamKey)
             orca.panels.post('clawca.stream', {
@@ -604,7 +610,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               text: '',
               external: true
             })
-            if (state === 'final' && finalText) {
+            if (state === 'final' && finalText && runId && payload.sessionKey === eventSession &&
+                (!messageObj?.role || messageObj.role === 'assistant')) {
               void handleAssistantGodCommands(finalText, eventSession, 0).catch(() => {})
             }
             if (!historyRefreshPending) {
@@ -991,16 +998,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const existing = await readMessages(orca, sessionOptions)
       const replyId = makeMessageId('assistant')
 
-      const prevFlag = localSendInFlight
-      localSendInFlight = true
-      let trackedRunId: string | null = null
+      sendsInFlight++
       try {
         if (!(await teamEnabled(epoch))) return
         const result = await sendOpenClawChat(sessionOptions, existing, text, undefined, {
-          onRunId: (runId) => {
-            trackedRunId = runId
-            activeLocalRunIds.add(runId)
-          },
+          onRunId: rememberRun,
           onDelta: (partialText) => {
             if (sessionOptions.sessionKey !== activeSessionKey) return
             orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
@@ -1020,14 +1022,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         broadcastSnapshot(orca, await buildSnapshot())
         if (epoch === teamEpoch) await handleAssistantGodCommands(result.text, sessionOptions.sessionKey, autoDepth)
       } finally {
-        localSendInFlight = prevFlag
-        if (trackedRunId) {
-          const idToClear = trackedRunId
-          const cleanupTimer = setTimeout(() => activeLocalRunIds.delete(idToClear), 5000)
-          if (typeof cleanupTimer === 'object' && cleanupTimer && 'unref' in cleanupTimer) {
-            ;(cleanupTimer as { unref: () => void }).unref()
-          }
-        }
+        sendsInFlight--
       }
     }
 
@@ -1266,15 +1261,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         })
 
         const replyId = makeMessageId('assistant')
-        localSendInFlight = true
-        let trackedRunId: string | null = null
+        sendsInFlight++
 
         try {
           const result = await sendOpenClawChat(options, withUser, outgoingText, attachmentList, {
-            onRunId: (runId) => {
-              trackedRunId = runId
-              activeLocalRunIds.add(runId)
-            },
+            onRunId: rememberRun,
             onDelta: (partialText) => {
               if (view.sessionKey !== activeSessionKey) return
               orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
@@ -1332,14 +1323,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           broadcastSnapshot(orca, snapshot)
           return snapshot
         } finally {
-          localSendInFlight = false
-          if (trackedRunId) {
-            const idToClear = trackedRunId
-            const cleanupTimer = setTimeout(() => activeLocalRunIds.delete(idToClear), 5000)
-            if (typeof cleanupTimer === 'object' && cleanupTimer && 'unref' in cleanupTimer) {
-              ;(cleanupTimer as { unref: () => void }).unref()
-            }
-          }
+          sendsInFlight--
         }
       }
     )

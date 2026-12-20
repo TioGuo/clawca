@@ -348,6 +348,18 @@ test('pairs via setup code, reuses one persistent WS, sends image attachments, a
 
   const latest = await worker.request('clawca.state')
   assert.equal(latest.messages[latest.messages.length - 1]?.content, '手机端实时推送回复')
+  const externalCommand = {
+    runId: 'external-command', sessionKey: 'agent:main:work', state: 'final',
+    message: { role: 'assistant', content: '```clawca\n{"action":"list_projects"}\n```' }
+  }
+  persistentHandle.pushEvent('chat', externalCommand)
+  await new Promise(r => setTimeout(r, 30))
+  persistentHandle.pushEvent('chat', externalCommand)
+  persistentHandle.pushEvent('chat', { ...externalCommand, runId: 'user', message: {
+    ...externalCommand.message, role: 'user'
+  } })
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal((await worker.request('clawca.state')).team.pendingActions.length, 1)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
