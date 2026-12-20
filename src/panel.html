@@ -1117,12 +1117,21 @@
       <section id="viewChat" class="view active">
         <div id="sessionBar" class="session-bar hidden">
           <select id="sessionSelect" class="session-select" aria-label="OpenClaw 历史会话"></select>
+          <button id="btnNewSession" class="icon-btn" type="button" title="新建会话" aria-label="新建会话">＋</button>
+          <button id="btnEditSession" class="icon-btn" type="button" title="重命名或置顶" aria-label="管理当前会话">···</button>
           <button id="btnSearchToggle" class="icon-btn" type="button" title="搜索当前会话消息（Ctrl+F）" aria-label="搜索消息">
             🔍
           </button>
           <button id="btnSyncHistory" class="btn btn-xs" type="button" title="从云端 OpenClaw 拉取最新会话与历史">
             同步历史
           </button>
+        </div>
+
+        <div id="sessionEditor" class="search-bar hidden">
+          <input id="sessionName" class="session-select" maxlength="60" placeholder="本地会话名称" aria-label="本地会话名称" />
+          <button id="pinSession" class="btn btn-xs" type="button">置顶</button>
+          <button id="saveSession" class="btn btn-primary btn-xs" type="button">保存</button>
+          <button id="cancelSession" class="icon-btn" type="button" aria-label="取消">×</button>
         </div>
 
         <div id="searchBar" class="search-bar hidden">
@@ -1819,7 +1828,10 @@
 
       function renderSessions() {
         const cfg = state.snapshot.config
-        const showBar = Boolean(cfg.serverUrl) && cfg.protocol !== 'openai-http'
+        const showBar = Boolean(cfg.serverUrl)
+        $('btnNewSession').disabled = $('btnEditSession').disabled = state.sending || state.syncing
+        els.btnSyncHistory.classList.toggle('hidden', cfg.protocol === 'openai-http')
+        if (!showBar || state.sending || state.syncing) $('sessionEditor').classList.add('hidden')
         els.sessionBar.classList.toggle('hidden', !showBar)
         if (!showBar) return
 
@@ -1838,7 +1850,9 @@
             item.title && item.title !== item.key
               ? `${item.title} (${item.key})`
               : item.key
-          opt.textContent = shortTitle.length > 48 ? `${shortTitle.slice(0, 47)}…` : shortTitle
+          const label = item.localTitle || shortTitle
+          opt.textContent = (item.pinned ? '★ ' : '') + (label.length > 48 ? label.slice(0, 47) + '…' : label)
+          opt.title = item.key
           if (item.key === activeKey) opt.selected = true
           els.sessionSelect.appendChild(opt)
         }
@@ -2243,6 +2257,52 @@
           state.syncing = false
           renderAll(true)
         }
+      }
+
+      let creatingSession = false
+      const activeSession = () => state.snapshot.sessions.find(s => s.key === state.snapshot.config.sessionKey)
+      function openSessionEditor(create) {
+        const current = activeSession()
+        creatingSession = create
+        $('sessionEditor').classList.remove('hidden')
+        $('sessionName').value = create ? '' : current?.localTitle || current?.title || ''
+        $('sessionName').placeholder = create ? '新会话名称（可选）' : '本地会话名称'
+        $('saveSession').textContent = create ? '新建' : '保存'
+        $('pinSession').classList.toggle('hidden', create)
+        $('pinSession').textContent = current?.pinned ? '取消置顶' : '置顶'
+        $('sessionName').select()
+      }
+
+      async function editSession(pinOnly = false) {
+        if (state.sending || state.syncing) return
+        const title = $('sessionName').value.trim()
+        const changes = pinOnly ? { pinned: !activeSession()?.pinned } : {
+          create: creatingSession,
+          title: title || (creatingSession ? '新会话 ' + new Date().toLocaleTimeString() : '')
+        }
+        state.syncing = true
+        renderSessions()
+        try {
+          state.snapshot = await orca.plugin.request('clawca.editSession', changes)
+          hydrateSettingsForm()
+          state.externalStreamingText = ''
+        } catch (err) {
+          state.notice = { tone: 'danger', text: String(err) }
+        } finally {
+          state.syncing = false
+          renderAll(true)
+          els.draftInput.focus()
+        }
+      }
+
+      $('btnNewSession').onclick = () => openSessionEditor(true)
+      $('btnEditSession').onclick = () => openSessionEditor(false)
+      $('pinSession').onclick = () => void editSession(true)
+      $('saveSession').onclick = () => void editSession()
+      $('cancelSession').onclick = () => $('sessionEditor').classList.add('hidden')
+      $('sessionName').onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.isComposing) void editSession()
+        if (e.key === 'Escape') $('cancelSession').click()
       }
 
       async function selectSession(sessionKey) {
