@@ -504,13 +504,11 @@ export default function ClawcaPanel() {
         value={activeTab}
         onChange={(v) => set(activeTabAtom, v as 'chat' | 'settings')}
       >
-        <Tab value="chat" label="对话" icon="bot">
-          {ChatTabView(snapshot)}
-        </Tab>
-        <Tab value="settings" label="连接配置" icon="settings">
-          {SettingsTabView(snapshot)}
-        </Tab>
+        <Tab value="chat" label="对话" icon="bot" />
+        <Tab value="settings" label="连接配置" icon="settings" />
       </Tabs>
+
+      {activeTab === 'chat' ? ChatTabView(snapshot) : SettingsTabView(snapshot)}
 
       <Text muted size="xs">
         Clawca by youtiaostudio · Where claws meet fins.
