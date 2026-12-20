@@ -8,7 +8,18 @@
 
 ### Planned
 - 面板顶部「+ 新建会话」按钮
-- 按需附加当前 Orca Worktree / 选中代码 / 终端输出作为对话上下文
+- 双向工作流与自动化联动
+
+---
+
+## [0.5.0] - 2026-12-20
+
+### Added
+- **一键附加当前 Orca 工作区上下文**（[`src/worker.ts`](./src/worker.ts)、[`src/panel.html`](./src/panel.html)、[`orca-plugin.json`](./orca-plugin.json)）：
+  - 新增只读权限 `workspace:read` 并订阅 `workspace.changed` 事件，实时同步当前聚焦 Orca 工作区的项目名、分支、路径与终端列表
+  - 输入框底部新增「📁 项目 · 分支」上下文开关胶囊（点击开关并记住偏好，悬停查看将附带的完整上下文）
+  - 开启后发消息自动向云端 OpenClaw 附带结构化 `[Orca 当前工作区上下文]` 前缀，同时在本地聊天气泡保持干净正文并显示轻量工作区标签
+- 补充 [`src/worker.test.ts`](./src/worker.test.ts) 工作区上下文读取、`workspace.changed` 实时广播与按需注入回归测试
 
 ---
 
