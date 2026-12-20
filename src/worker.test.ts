@@ -509,3 +509,126 @@ test('reads Orca workspace context, reacts to workspace.changed, and injects con
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('reads terminal tail with ANSI stripped and paginates older cloud history', async () => {
+  const sentMessages: string[] = []
+  const historyOffsets: number[] = []
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'sessions.list') {
+      emit({
+        type: 'res',
+        id: frame.id,
+        ok: true,
+        payload: { sessions: [{ key: 'agent:main:main', title: '主对话', updatedAt: 2000 }] }
+      })
+      return
+    }
+    if (frame.method === 'chat.history') {
+      const p = frame.params as { offset?: number }
+      const offset = typeof p.offset === 'number' ? p.offset : 0
+      historyOffsets.push(offset)
+      if (offset === 0) {
+        emit({
+          type: 'res',
+          id: frame.id,
+          ok: true,
+          payload: {
+            messages: [
+              { id: 'm3', role: 'user', content: '最新问题', timestamp: 3000 },
+              { id: 'm4', role: 'assistant', content: '最新回答', timestamp: 3001 }
+            ],
+            hasMore: true,
+            nextOffset: 2,
+            totalMessages: 4
+          }
+        })
+      } else {
+        emit({
+          type: 'res',
+          id: frame.id,
+          ok: true,
+          payload: {
+            messages: [
+              { id: 'm1', role: 'user', content: '更早的问题', timestamp: 1000 },
+              { id: 'm2', role: 'assistant', content: '更早的回答', timestamp: 1001 }
+            ],
+            hasMore: false,
+            nextOffset: 4,
+            totalMessages: 4
+          }
+        })
+      }
+      return
+    }
+    if (frame.method === 'chat.send') {
+      const p = frame.params as { message: string }
+      sentMessages.push(p.message)
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-term' } })
+      emit({
+        type: 'event',
+        event: 'chat',
+        payload: {
+          runId: 'run-term',
+          sessionKey: 'agent:main:main',
+          state: 'final',
+          message: { content: '报错是因为缺少分号。' }
+        }
+      })
+    }
+  })
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://cloud.openclaw.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main'
+    },
+    secrets: { 'openclaw.token': 'tok-term' },
+    results: {
+      'workspace.readContext': () => ({
+        workspaceId: 'ws-clawca',
+        branch: 'main',
+        displayName: 'Clawca',
+        terminals: [{ id: 't1', title: 'npm test' }]
+      }),
+      'workspace.list': () => ({ workspaces: [], truncated: false }),
+      'terminal.read': () => ({
+        lines: ['', '\u001b[31mError: TS1005\u001b[0m', '  at src/app.ts:12', ''],
+        truncated: false
+      })
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  const synced = await worker.request('clawca.syncHistory')
+  assert.equal(synced.messages.length, 2)
+  assert.equal(synced.history.hasMore, true)
+  assert.equal(synced.history.nextOffset, 2)
+
+  const loadedMore = await worker.request('clawca.loadMoreHistory')
+  assert.deepEqual(historyOffsets, [0, 2])
+  assert.equal(loadedMore.messages.length, 4)
+  assert.equal(loadedMore.messages[0]?.content, '更早的问题')
+  assert.equal(loadedMore.messages[2]?.content, '最新问题')
+  assert.equal(loadedMore.history.hasMore, false)
+
+  const sent = await worker.request('clawca.sendMessage', {
+    text: '帮我看下报错',
+    includeTerminalOutput: true
+  })
+  assert.equal(sent.messages[4]?.terminalOutput?.title, 'npm test')
+  assert.equal(sent.messages[4]?.terminalOutput?.lineCount, 2)
+  assert.ok(sentMessages[0]?.includes('[Orca 终端最近输出：npm test（最后 2 行）]'))
+  assert.ok(sentMessages[0]?.includes('Error: TS1005'))
+  assert.ok(!sentMessages[0]?.includes('\u001b['))
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})

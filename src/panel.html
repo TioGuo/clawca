@@ -212,6 +212,45 @@
         border-color: var(--primary);
       }
 
+      .search-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+        flex-shrink: 0;
+      }
+
+      .search-input {
+        flex: 1;
+        min-width: 0;
+        background: var(--card);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 12px;
+        font-family: inherit;
+        outline: none;
+      }
+
+      .search-input:focus {
+        border-color: var(--primary);
+      }
+
+      .search-count {
+        font-size: 11px;
+        color: var(--muted-fg);
+        white-space: nowrap;
+      }
+
+      .load-more-wrap {
+        display: flex;
+        justify-content: center;
+        padding: 2px 0 6px;
+      }
+
       .btn {
         display: inline-flex;
         align-items: center;
@@ -399,12 +438,18 @@
         color: var(--fg);
       }
 
+      .msg-meta-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-bottom: 5px;
+      }
+
       .msg-ctx-chip {
         display: inline-flex;
         align-items: center;
         gap: 4px;
         padding: 1px 6px;
-        margin-bottom: 5px;
         border-radius: 999px;
         background: rgba(104, 217, 255, 0.12);
         border: 1px solid rgba(104, 217, 255, 0.32);
@@ -417,12 +462,29 @@
         white-space: nowrap;
       }
 
+      .msg-term-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(255, 73, 62, 0.12);
+        border: 1px solid rgba(255, 73, 62, 0.32);
+        color: #ff8b84;
+        font-size: 10.5px;
+        font-weight: 500;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       .ctx-toggle {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        max-width: 155px;
-        padding: 3px 8px;
+        max-width: 132px;
+        padding: 3px 7px;
         border-radius: 999px;
         border: 1px solid var(--input-border);
         background: transparent;
@@ -445,6 +507,12 @@
         background: rgba(104, 217, 255, 0.14);
         border-color: rgba(104, 217, 255, 0.5);
         color: var(--primary);
+      }
+
+      .ctx-toggle.term.active {
+        background: rgba(255, 73, 62, 0.14);
+        border-color: rgba(255, 73, 62, 0.5);
+        color: #ff8b84;
       }
 
       .ctx-toggle:disabled {
@@ -705,13 +773,15 @@
         align-items: center;
         justify-content: space-between;
         gap: 6px;
+        flex-wrap: wrap;
       }
 
       .composer-left {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         min-width: 0;
+        flex-wrap: wrap;
       }
 
       .hint {
@@ -905,8 +975,19 @@
       <section id="viewChat" class="view active">
         <div id="sessionBar" class="session-bar hidden">
           <select id="sessionSelect" class="session-select" aria-label="OpenClaw 历史会话"></select>
+          <button id="btnSearchToggle" class="icon-btn" type="button" title="搜索当前会话消息（Ctrl+F）" aria-label="搜索消息">
+            🔍
+          </button>
           <button id="btnSyncHistory" class="btn btn-xs" type="button" title="从云端 OpenClaw 拉取最新会话与历史">
             同步历史
+          </button>
+        </div>
+
+        <div id="searchBar" class="search-bar hidden">
+          <input id="searchInput" class="search-input" type="search" placeholder="输入关键词过滤当前会话消息..." />
+          <span id="searchCount" class="search-count"></span>
+          <button id="btnSearchClose" class="icon-btn" type="button" title="关闭搜索（Esc）" aria-label="关闭搜索">
+            ×
           </button>
         </div>
 
@@ -929,6 +1010,9 @@
               </button>
               <button id="btnContext" class="ctx-toggle" type="button" aria-pressed="false" title="点击开启：发送消息时自动附带当前 Orca 项目与分支上下文">
                 📁 上下文
+              </button>
+              <button id="btnTerminal" class="ctx-toggle term" type="button" aria-pressed="false" title="点击开启：本次发送自动附带当前终端最后 45 行输出">
+                🖥 终端
               </button>
             </div>
             <div class="composer-btns">
@@ -1042,13 +1126,21 @@
           },
           messages: [],
           sessions: [],
-          workspace: null
+          workspace: null,
+          history: {
+            hasMore: false,
+            nextOffset: null,
+            totalMessages: null
+          }
         },
         tab: 'chat',
         sending: false,
         syncing: false,
+        loadingMore: false,
         pairing: false,
         testing: false,
+        searchOpen: false,
+        searchQuery: '',
         includeWorkspaceContext: (() => {
           try {
             return localStorage.getItem('clawca.includeWorkspaceContext') === '1'
@@ -1056,6 +1148,7 @@
             return false
           }
         })(),
+        includeTerminalOutput: false,
         streamingText: '',
         externalStreamingText: '',
         pendingAttachments: [],
@@ -1076,7 +1169,12 @@
         viewSettings: $('viewSettings'),
         sessionBar: $('sessionBar'),
         sessionSelect: $('sessionSelect'),
+        btnSearchToggle: $('btnSearchToggle'),
         btnSyncHistory: $('btnSyncHistory'),
+        searchBar: $('searchBar'),
+        searchInput: $('searchInput'),
+        searchCount: $('searchCount'),
+        btnSearchClose: $('btnSearchClose'),
         messages: $('messages'),
         composer: $('composer'),
         attachStrip: $('attachStrip'),
@@ -1084,6 +1182,7 @@
         filePicker: $('filePicker'),
         btnAttach: $('btnAttach'),
         btnContext: $('btnContext'),
+        btnTerminal: $('btnTerminal'),
         draftInput: $('draftInput'),
         btnClearChat: $('btnClearChat'),
         btnStop: $('btnStop'),
@@ -1391,12 +1490,41 @@
         els.btnContext.title = detailLines.join('\n')
       }
 
+      function renderTerminalToggle() {
+        const ws = state.snapshot.workspace
+        const terminals = ws && Array.isArray(ws.terminals) ? ws.terminals : []
+        const latestTerm = terminals.length > 0 ? terminals[terminals.length - 1] : null
+        const active = Boolean(state.includeTerminalOutput && latestTerm)
+        els.btnTerminal.classList.toggle('active', active)
+        els.btnTerminal.setAttribute('aria-pressed', active ? 'true' : 'false')
+        els.btnTerminal.disabled = state.sending || !latestTerm
+
+        if (!latestTerm) {
+          els.btnTerminal.textContent = '🖥 无终端'
+          els.btnTerminal.title = '当前工作区没有运行中的终端'
+          return
+        }
+
+        els.btnTerminal.textContent = active ? '✓ 附带终端' : '🖥 终端'
+        els.btnTerminal.title = active
+          ? `已开启（仅本次发送）：将附带终端「${latestTerm.title}」最后 45 行输出，发送后自动关闭`
+          : `点击开启：本次发送自动附带终端「${latestTerm.title}」最后 45 行输出`
+      }
+
       function updateSendButtonState() {
+        const hasTerminal =
+          state.includeTerminalOutput &&
+          state.snapshot.workspace &&
+          Array.isArray(state.snapshot.workspace.terminals) &&
+          state.snapshot.workspace.terminals.length > 0
         const hasPayload =
-          els.draftInput.value.trim().length > 0 || state.pendingAttachments.length > 0
+          els.draftInput.value.trim().length > 0 ||
+          state.pendingAttachments.length > 0 ||
+          Boolean(hasTerminal)
         els.btnSend.disabled = state.sending || !hasPayload
         els.btnAttach.disabled = state.sending
         renderWorkspaceToggle()
+        renderTerminalToggle()
       }
 
       function autoResizeComposer() {
@@ -1509,7 +1637,16 @@
       function renderMessages(forceScroll = false) {
         const shouldScroll = forceScroll || isNearBottom()
         const cfg = state.snapshot.config
-        const msgs = Array.isArray(state.snapshot.messages) ? state.snapshot.messages : []
+        const allMsgs = Array.isArray(state.snapshot.messages) ? state.snapshot.messages : []
+        const query = state.searchOpen ? state.searchQuery.trim().toLowerCase() : ''
+        const msgs = query
+          ? allMsgs.filter((m) => (m.content || '').toLowerCase().includes(query))
+          : allMsgs
+
+        els.searchBar.classList.toggle('hidden', !state.searchOpen || !cfg.serverUrl)
+        if (state.searchOpen) {
+          els.searchCount.textContent = query ? `找到 ${msgs.length}/${allMsgs.length} 条` : `共 ${allMsgs.length} 条`
+        }
 
         if (!cfg.serverUrl) {
           els.composer.classList.add('hidden')
@@ -1526,22 +1663,43 @@
         }
 
         els.composer.classList.remove('hidden')
-        els.btnClearChat.disabled = state.sending || msgs.length === 0
+        els.btnClearChat.disabled = state.sending || allMsgs.length === 0
         updateSendButtonState()
         els.btnSend.classList.toggle('hidden', state.sending)
         els.btnStop.classList.toggle('hidden', !state.sending)
 
         if (msgs.length === 0 && !state.sending && !state.externalStreamingText) {
-          els.messages.innerHTML = `
-            <div class="empty">
-              <div class="empty-title">开始和 OpenClaw 对话</div>
-              <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
-            </div>
-          `
+          els.messages.innerHTML = query
+            ? `
+              <div class="empty">
+                <div class="empty-title">未找到匹配消息</div>
+                <div class="empty-desc">没有包含「${escapeHtml(state.searchQuery.trim())}」的历史记录${state.snapshot.history?.hasMore ? '，可点上方加载更早记录后再搜' : ''}。</div>
+              </div>
+            `
+            : `
+              <div class="empty">
+                <div class="empty-title">开始和 OpenClaw 对话</div>
+                <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
+              </div>
+            `
           return
         }
 
         const frag = document.createDocumentFragment()
+
+        if (state.snapshot.history && state.snapshot.history.hasMore && cfg.protocol !== 'openai-http') {
+          const wrap = document.createElement('div')
+          wrap.className = 'load-more-wrap'
+          const moreBtn = document.createElement('button')
+          moreBtn.className = 'btn btn-xs'
+          moreBtn.type = 'button'
+          moreBtn.disabled = state.loadingMore || state.syncing
+          moreBtn.textContent = state.loadingMore ? '正在加载更早记录...' : '⬆ 加载更早记录'
+          moreBtn.addEventListener('click', () => void loadMoreHistory())
+          wrap.appendChild(moreBtn)
+          frag.appendChild(wrap)
+        }
+
         for (const msg of msgs) {
           const row = document.createElement('div')
           row.className = `msg-row ${msg.error ? 'error' : msg.role}`
@@ -1550,11 +1708,22 @@
           bubble.className = 'msg-bubble'
 
           if (msg.role === 'user') {
-            if (msg.workspaceContext) {
-              const ctxChip = document.createElement('div')
-              ctxChip.className = 'msg-ctx-chip'
-              ctxChip.textContent = `📁 ${formatWorkspaceLabel(msg.workspaceContext)}`
-              bubble.appendChild(ctxChip)
+            if (msg.workspaceContext || msg.terminalOutput) {
+              const metaRow = document.createElement('div')
+              metaRow.className = 'msg-meta-row'
+              if (msg.workspaceContext) {
+                const ctxChip = document.createElement('span')
+                ctxChip.className = 'msg-ctx-chip'
+                ctxChip.textContent = `📁 ${formatWorkspaceLabel(msg.workspaceContext)}`
+                metaRow.appendChild(ctxChip)
+              }
+              if (msg.terminalOutput) {
+                const termChip = document.createElement('span')
+                termChip.className = 'msg-term-chip'
+                termChip.textContent = `🖥 ${msg.terminalOutput.title} · ${msg.terminalOutput.lineCount}行`
+                metaRow.appendChild(termChip)
+              }
+              bubble.appendChild(metaRow)
             }
             const atts = Array.isArray(msg.attachments) ? msg.attachments : []
             if (atts.length > 0) {
@@ -1742,10 +1911,38 @@
         }
       }
 
+      async function loadMoreHistory() {
+        if (state.loadingMore || state.syncing || !state.snapshot.history?.hasMore) return
+        const prevHeight = els.messages.scrollHeight
+        state.loadingMore = true
+        renderMessages(false)
+        try {
+          const snapshot = await orca.plugin.request('clawca.loadMoreHistory', undefined, {
+            timeoutMs: 30_000
+          })
+          state.snapshot = snapshot
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.loadingMore = false
+          renderAll(false)
+          const addedHeight = els.messages.scrollHeight - prevHeight
+          if (addedHeight > 0) {
+            els.messages.scrollTop += addedHeight
+          }
+        }
+      }
+
       async function sendMessage() {
         const text = els.draftInput.value.trim()
         const pending = state.pendingAttachments.slice()
-        if ((!text && pending.length === 0) || state.sending) return
+        const attachTerminal = Boolean(
+          state.includeTerminalOutput &&
+            state.snapshot.workspace &&
+            Array.isArray(state.snapshot.workspace.terminals) &&
+            state.snapshot.workspace.terminals.length > 0
+        )
+        if ((!text && pending.length === 0 && !attachTerminal) || state.sending) return
 
         const payloadAttachments = pending.map((item) => ({
           fileName: item.fileName,
@@ -1764,6 +1961,7 @@
         state.notice = null
         state.attachError = ''
         state.pendingAttachments = []
+        state.includeTerminalOutput = false
         els.draftInput.value = ''
         autoResizeComposer()
         renderAll(true)
@@ -1776,7 +1974,8 @@
               ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {}),
               includeWorkspaceContext: Boolean(
                 state.includeWorkspaceContext && state.snapshot.workspace
-              )
+              ),
+              includeTerminalOutput: attachTerminal
             },
             { timeoutMs: 120_000 }
           )
@@ -1896,9 +2095,62 @@
       els.tabSettings.addEventListener('click', () => setTab('settings'))
       els.btnPing.addEventListener('click', () => void testConnection())
       els.btnSyncHistory.addEventListener('click', () => void syncHistory())
+      els.btnSearchToggle.addEventListener('click', () => {
+        state.searchOpen = !state.searchOpen
+        if (!state.searchOpen) {
+          state.searchQuery = ''
+          els.searchInput.value = ''
+        }
+        renderMessages(false)
+        if (state.searchOpen) {
+          setTimeout(() => els.searchInput.focus(), 0)
+        }
+      })
+      els.btnSearchClose.addEventListener('click', () => {
+        state.searchOpen = false
+        state.searchQuery = ''
+        els.searchInput.value = ''
+        renderMessages(false)
+      })
+      els.searchInput.addEventListener('input', () => {
+        state.searchQuery = els.searchInput.value
+        renderMessages(false)
+      })
+      els.searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          state.searchOpen = false
+          state.searchQuery = ''
+          els.searchInput.value = ''
+          renderMessages(false)
+        }
+      })
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.tab === 'chat' && state.snapshot.config.serverUrl) {
+          e.preventDefault()
+          state.searchOpen = true
+          renderMessages(false)
+          setTimeout(() => {
+            els.searchInput.focus()
+            els.searchInput.select()
+          }, 0)
+        }
+      })
       els.sessionSelect.addEventListener('change', (e) => void selectSession(e.target.value))
 
       els.btnAttach.addEventListener('click', () => els.filePicker.click())
+      els.btnTerminal.addEventListener('click', async () => {
+        state.includeTerminalOutput = !state.includeTerminalOutput
+        updateSendButtonState()
+        if (state.includeTerminalOutput) {
+          try {
+            const ws = await orca.plugin.request('clawca.refreshWorkspace')
+            state.snapshot = { ...state.snapshot, workspace: ws }
+            updateSendButtonState()
+          } catch {
+            // Keep existing workspace snapshot.
+          }
+        }
+      })
       els.btnContext.addEventListener('click', async () => {
         state.includeWorkspaceContext = !state.includeWorkspaceContext
         try {
