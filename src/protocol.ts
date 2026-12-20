@@ -41,10 +41,18 @@ export interface ChatMessage {
   error?: boolean
 }
 
+export interface OpenClawSessionSummary {
+  key: string
+  title: string
+  updatedAt: number | null
+  preview?: string
+}
+
 export interface ClawcaSnapshot {
   config: ClawcaConfigView
   connection: ConnectionState
   messages: ChatMessage[]
+  sessions: OpenClawSessionSummary[]
 }
 
 declare module 'orca' {
@@ -54,7 +62,11 @@ declare module 'orca' {
     'clawca.connectWithSetupCode': { input: { setupCode: string }; output: ClawcaSnapshot }
     'clawca.clearToken': { output: ClawcaSnapshot }
     'clawca.testConnection': { output: ConnectionState }
+    'clawca.listSessions': { output: ClawcaSnapshot }
+    'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
+    'clawca.syncHistory': { output: ClawcaSnapshot }
     'clawca.sendMessage': { input: { text: string }; output: ClawcaSnapshot }
+    'clawca.abortChat': { output: { ok: boolean } }
     'clawca.clearChat': { output: ClawcaSnapshot }
   }
 

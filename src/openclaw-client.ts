@@ -1,4 +1,4 @@
-import type { ChatMessage, OpenClawProtocol } from './protocol'
+import type { ChatMessage, OpenClawProtocol, OpenClawSessionSummary } from './protocol'
 import {
   buildDeviceAuthPayload,
   signDeviceAuthPayload,
@@ -35,6 +35,19 @@ export interface ChatResult {
   text: string
   protocol: 'gateway-ws' | 'openai-http'
   latencyMs: number
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}
+
+export interface SessionsListResult {
+  sessions: OpenClawSessionSummary[]
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}
+
+export interface ChatHistoryLoadResult {
+  messages: ChatMessage[]
+  sessionKey: string
   issuedDeviceToken?: string
   issuedScopes?: string[]
 }
@@ -133,12 +146,17 @@ export function extractTextFromContent(content: unknown): string {
         if (typeof part === 'string') return part
         if (part && typeof part === 'object') {
           const record = part as Record<string, unknown>
+          const type = typeof record.type === 'string' ? record.type : ''
+          if (type === 'thinking' || type === 'tool_use' || type === 'tool_result' || type === 'toolCall') {
+            return ''
+          }
           if (typeof record.text === 'string') return record.text
           if (typeof record.content === 'string') return record.content
         }
         return ''
       })
-      .join('')
+      .filter((chunk) => chunk.length > 0)
+      .join('\n')
   }
   return ''
 }
@@ -521,6 +539,8 @@ async function chatGatewayWs(
 
         if (messageText) {
           latestText = messageText
+        } else if (typeof payload.deltaText === 'string' && payload.deltaText.length > 0) {
+          latestText = payload.replace ? payload.deltaText : `${latestText}${payload.deltaText}`
         } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
           latestText += payload.delta
         } else if (typeof payload.text === 'string' && payload.text.length > 0) {
@@ -570,6 +590,185 @@ async function chatGatewayWs(
       }
     }
   )
+}
+
+async function callGatewayRpc(
+  options: OpenClawClientOptions,
+  method: string,
+  params: Record<string, unknown>
+): Promise<{
+  payload: Record<string, unknown> | undefined
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}> {
+  const reqId = randomId('rpc')
+  return await runGatewaySession(options, (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
+    const issued = extractIssuedAuth(helloPayload)
+    setMessageHandler((frame) => {
+      if (frame.type === 'res' && frame.id === reqId) {
+        if (!frame.ok) {
+          const errText =
+            typeof frame.error === 'string'
+              ? frame.error
+              : frame.error?.message || `${method} 调用失败`
+          reject(
+            new OpenClawError(
+              looksLikeAuthFailure(errText) ? 'auth' : 'server',
+              `${method} 失败：${errText}`
+            )
+          )
+          return
+        }
+        resolve({ payload: frame.payload, ...issued })
+      }
+    })
+
+    try {
+      ws.send(JSON.stringify({ type: 'req', id: reqId, method, params }))
+    } catch (err) {
+      reject(new OpenClawError('network', `发送 ${method} 失败：${formatErrorMessage(err)}`))
+    }
+  })
+}
+
+export async function listOpenClawSessions(
+  options: OpenClawClientOptions,
+  limit = 30
+): Promise<SessionsListResult> {
+  normalizeBaseUrl(options.serverUrl)
+  const { payload, issuedDeviceToken, issuedScopes } = await callGatewayRpc(
+    options,
+    'sessions.list',
+    {
+      limit,
+      includeDerivedTitles: true,
+      includeLastMessage: true
+    }
+  )
+
+  const rawList = Array.isArray(payload?.sessions)
+    ? payload.sessions
+    : Array.isArray(payload?.rows)
+      ? payload.rows
+      : Array.isArray(payload?.items)
+        ? payload.items
+        : []
+
+  const sessions: OpenClawSessionSummary[] = []
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const key =
+      typeof rec.key === 'string' && rec.key.trim()
+        ? rec.key.trim()
+        : typeof rec.sessionKey === 'string' && rec.sessionKey.trim()
+          ? rec.sessionKey.trim()
+          : ''
+    if (!key) continue
+
+    const title =
+      (typeof rec.label === 'string' && rec.label.trim()) ||
+      (typeof rec.title === 'string' && rec.title.trim()) ||
+      (typeof rec.derivedTitle === 'string' && rec.derivedTitle.trim()) ||
+      (typeof rec.displayName === 'string' && rec.displayName.trim()) ||
+      key
+
+    const updatedAt =
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt)
+        ? rec.updatedAt
+        : typeof rec.lastInteractionAt === 'number' && Number.isFinite(rec.lastInteractionAt)
+          ? rec.lastInteractionAt
+          : null
+
+    const preview =
+      typeof rec.lastMessagePreview === 'string'
+        ? rec.lastMessagePreview.trim()
+        : typeof rec.lastMessage === 'string'
+          ? rec.lastMessage.trim()
+          : ''
+
+    sessions.push({
+      key,
+      title,
+      updatedAt,
+      ...(preview ? { preview } : {})
+    })
+  }
+
+  sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  return {
+    sessions,
+    ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
+    ...(issuedScopes ? { issuedScopes } : {})
+  }
+}
+
+export async function loadOpenClawHistory(
+  options: OpenClawClientOptions,
+  sessionKey: string,
+  limit = 100
+): Promise<ChatHistoryLoadResult> {
+  normalizeBaseUrl(options.serverUrl)
+  const targetKey = sessionKey.trim() || 'agent:main:main'
+  const { payload, issuedDeviceToken, issuedScopes } = await callGatewayRpc(
+    options,
+    'chat.history',
+    {
+      sessionKey: targetKey,
+      limit
+    }
+  )
+
+  const rawMessages = Array.isArray(payload?.messages) ? payload.messages : []
+  const messages: ChatMessage[] = []
+  let index = 0
+  for (const row of rawMessages) {
+    index += 1
+    if (!row || typeof row !== 'object') continue
+    const rec = row as Record<string, unknown>
+    const role = rec.role === 'user' || rec.role === 'assistant' ? rec.role : null
+    if (!role) continue
+
+    const text = extractTextFromContent(rec.content).trim()
+    if (!text) continue
+
+    const id =
+      (typeof rec.id === 'string' && rec.id.trim()) ||
+      (typeof rec.messageId === 'string' && rec.messageId.trim()) ||
+      `hist-${index}`
+
+    const createdAt =
+      typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)
+        ? rec.timestamp
+        : typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
+          ? rec.createdAt
+          : Date.now()
+
+    messages.push({
+      id,
+      role,
+      content: text,
+      createdAt,
+      protocol: 'gateway-ws'
+    })
+  }
+
+  return {
+    messages,
+    sessionKey: targetKey,
+    ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
+    ...(issuedScopes ? { issuedScopes } : {})
+  }
+}
+
+export async function abortOpenClawChat(
+  options: OpenClawClientOptions,
+  sessionKey: string
+): Promise<void> {
+  normalizeBaseUrl(options.serverUrl)
+  await callGatewayRpc(options, 'chat.abort', {
+    sessionKey: sessionKey.trim() || 'agent:main:main'
+  })
 }
 
 function buildAuthHeaders(token?: string | null): Record<string, string> {
