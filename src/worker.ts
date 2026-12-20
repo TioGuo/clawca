@@ -1061,7 +1061,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           role: 'assistant',
           content: result.text,
           createdAt: Date.now(),
-          protocol: result.protocol
+          protocol: result.protocol,
+          latencyMs: result.latencyMs
         }
         await saveMessages(orca, sessionOptions, [...latestMessages, assistantMessage])
         broadcastSnapshot(orca, await buildSnapshot())
@@ -1338,7 +1339,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             role: 'assistant',
             content: result.text,
             createdAt: Date.now(),
-            protocol: result.protocol
+            protocol: result.protocol,
+            latencyMs: result.latencyMs
           }
           await saveMessages(orca, view, [...await readMessages(orca, view), assistantMessage])
           const nextConnection: ConnectionState = {

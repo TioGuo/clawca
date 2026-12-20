@@ -981,7 +981,7 @@ export async function loadOpenClawHistory(
         ? rec.timestamp
         : typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
           ? rec.createdAt
-          : Date.now()
+          : 0
 
     messages.push({
       id,

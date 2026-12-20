@@ -594,6 +594,13 @@
         color: var(--muted-fg);
       }
 
+      .msg-actions time {
+        color: var(--muted-fg);
+        font-size: 10px;
+        align-self: center;
+        white-space: nowrap;
+      }
+
       .msg-copy {
         opacity: 0;
         border: none;
@@ -1891,6 +1898,20 @@
       function messageActions(msg) {
         const actions = document.createElement('div')
         actions.className = 'msg-actions'
+        if (msg.createdAt > 0) {
+          const date = new Date(msg.createdAt < 1e11 ? msg.createdAt * 1000 : msg.createdAt)
+          if (Number.isFinite(date.getTime())) {
+            const time = document.createElement('time')
+            time.dateTime = date.toISOString()
+            time.title = date.toLocaleString()
+            time.textContent = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+            if (Number.isFinite(msg.latencyMs)) {
+              time.textContent += ' · ' + (msg.latencyMs < 1000
+                ? msg.latencyMs + ' ms' : (msg.latencyMs / 1000).toFixed(1) + ' 秒')
+            }
+            actions.appendChild(time)
+          }
+        }
         const input = els.draftInput
         const insert = (text, before) => {
           const draft = input.value
@@ -2031,8 +2052,8 @@
               textEl.className = 'msg-user-text'
               textEl.textContent = msg.content
               bubble.appendChild(textEl)
-              bubble.appendChild(messageActions(msg))
             }
+            if (msg.content || msg.createdAt) bubble.appendChild(messageActions(msg))
           } else {
             const head = document.createElement('div')
             head.className = 'msg-head'

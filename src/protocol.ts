@@ -131,6 +131,7 @@ export type ChatMessage = {
   terminalOutput?: ChatTerminalMeta
   error?: boolean
   failedSend?: boolean
+  latencyMs?: number
 }
 
 export type OpenClawSessionSummary = {
