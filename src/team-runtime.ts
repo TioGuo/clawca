@@ -273,30 +273,25 @@ export async function executeGodCommand(
         ? await orca.host.call('workspace.readContext', {}).catch(() => null)
         : null
 
-      const matchProject = () => {
-        if (cmd.projectId) {
-          return projects.find((p) => p.id === cmd.projectId) ?? null
-        }
-        if (cmd.projectName) {
-          const needle = cmd.projectName.toLowerCase()
-          return (
-            projects.find((p) => p.name.toLowerCase() === needle) ??
-            projects.find((p) => p.name.toLowerCase().includes(needle)) ??
-            null
-          )
-        }
-        if (focused?.workspaceId) {
-          const ws = workspaces.find((w) => w.id === focused.workspaceId)
-          if (ws?.projectId) {
-            return projects.find((p) => p.id === ws.projectId) ?? null
-          }
-        }
-        return null
+      const explicitProject = Boolean(cmd.projectId || cmd.projectName)
+      const requestedId = cmd.workspaceId || (!explicitProject ? focused?.workspaceId : null)
+      const requested = workspaces.find((ws) => ws.id === requestedId)
+      if (cmd.workspaceId && (!requested || cmd.newWorktree)) {
+        throw new Error('工作区不存在或与 newWorktree 冲突，请重新选择工作区')
       }
-
-      const project = matchProject()
-      let workspaceId: string | null = cmd.workspaceId ?? null
-      let workspaceName: string | null = null
+      const candidates = projects.filter((p) => !p.hidden &&
+        (!cmd.projectId || p.id === cmd.projectId) &&
+        (!cmd.projectName || p.name.toLowerCase() === cmd.projectName.toLowerCase()) &&
+        (explicitProject || p.id === requested?.projectId))
+      const project = candidates.length === 1 ? candidates[0] : null
+      if (explicitProject && !project) {
+        throw new Error('项目不存在、重名或标识不一致，请用 list_projects 确认 projectId')
+      }
+      if (requested && project && requested.projectId !== project.id) {
+        throw new Error('指定工作区不属于目标项目')
+      }
+      let workspaceId: string
+      let workspaceName: string
       let terminalId: string | null = null
 
       if (cmd.newWorktree) {
@@ -318,38 +313,13 @@ export async function executeGodCommand(
         workspaceName = cmd.name || project.name
         terminalId = created.terminalId ?? null
       } else {
-        if (!workspaceId) {
-          const matchedWs =
-            (project
-              ? workspaces.find((w) => w.projectId === project.id || w.project === project.name)
-              : undefined) ??
-            (cmd.projectName
-              ? workspaces.find(
-                  (w) =>
-                    w.name.toLowerCase() === cmd.projectName!.toLowerCase() ||
-                    (w.project && w.project.toLowerCase() === cmd.projectName!.toLowerCase())
-                )
-              : undefined) ??
-            (focused?.workspaceId
-              ? workspaces.find((w) => w.id === focused.workspaceId)
-              : undefined)
-          if (matchedWs) {
-            workspaceId = matchedWs.id
-            workspaceName = matchedWs.name
-          } else if (focused?.workspaceId) {
-            workspaceId = focused.workspaceId
-            workspaceName = focused.displayName
-          }
-        } else {
-          const existingWs = workspaces.find((w) => w.id === workspaceId)
-          workspaceName = existingWs?.name ?? null
+        const matches = requested ? [requested] :
+          workspaces.filter((ws) => project && ws.projectId === project.id)
+        if (matches.length !== 1) {
+          throw new Error('未找到唯一的目标工作区，请指定 workspaceId 或使用 newWorktree')
         }
-
-        if (!workspaceId) {
-          throw new Error(
-            `未找到可启动智能体的工作区（project=${cmd.projectName ?? cmd.projectId ?? '未指定'}），请先调用 list_projects 或传 newWorktree:true`
-          )
-        }
+        workspaceId = matches[0].id
+        workspaceName = matches[0].name
         const launched = await orca.host.call('agent.launch', {
           workspaceId,
           agent: cmd.agent,
@@ -370,7 +340,7 @@ export async function executeGodCommand(
         workspaceId,
         projectId: project?.id ?? null,
         projectName: project?.name ?? cmd.projectName ?? null,
-        workspaceName: workspaceName ?? focused?.displayName ?? null,
+        workspaceName,
         agent: cmd.agent,
         promptPreview: (cmd.prompt || '').slice(0, 120),
         state: 'working',

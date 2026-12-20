@@ -1,3 +1,5 @@
+import type { OrcaWorkerApi } from 'orca/worker'
+import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { buildDeviceAuthPayload } from './setup-code'
@@ -787,5 +789,33 @@ test('OpenClaw God mode spawns/closes agents in projects, stays silent by defaul
   assert.equal(finalState.team.agents[0]?.state, 'closed')
   assert.equal(finalState.team.agents[0]?.subscribed, false)
   assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('explicit spawn targets must be exact and unambiguous', async () => {
+  let api!: OrcaWorkerApi
+  let launches = 0
+  const worker = await mountWorker({ default(orca) { api = orca } }, {
+    host: mockHost({ results: {
+      'project.list': () => ({ projects: [{ id: 'p', name: 'Clawca', kind: 'git', hostId: 'local', path: '/p' }], truncated: false }),
+      'workspace.list': () => ({ truncated: false, workspaces: [
+        { id: 'w1', projectId: 'p', name: 'main' },
+        { id: 'w2', projectId: 'p', name: 'dev' },
+        { id: 'w3', projectId: 'other', name: 'other' }
+      ].map(ws => ({ ...ws, project: ws.projectId, branch: ws.name, kind: 'worktree', hostId: 'local', path: '/' + ws.id })) }),
+      'workspace.readContext': () => ({ workspaceId: 'w3', displayName: 'other', terminals: [] }),
+      'agent.launch': () => { launches++; return { terminalId: 't' } }
+    } })
+  })
+  const spawn = (target: { projectName?: string; projectId?: string; workspaceId?: string }) =>
+    executeGodCommand(api, { action: 'spawn_agent', agent: 'codex', ...target }, 'main')
+  await assert.rejects(spawn({ projectName: 'Claw' }), /项目/)
+  await assert.rejects(spawn({ projectId: 'missing' }), /项目/)
+  await assert.rejects(spawn({ projectId: 'p' }), /唯一/)
+  await assert.rejects(spawn({ projectId: 'p', workspaceId: 'w3' }), /不属于/)
+  await assert.rejects(spawn({ workspaceId: 'bad' }), /工作区/)
+  assert.equal(launches, 0)
+  await spawn({ projectId: 'p', workspaceId: 'w1' })
+  assert.equal(launches, 1)
   await worker.deactivate()
 })

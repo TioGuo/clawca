@@ -52,6 +52,10 @@ function coerceCommand(raw: unknown): GodCommand | null {
     }
 
     case 'spawn_agent': {
+      for (const key of ['projectId', 'projectName', 'project', 'workspaceId']) {
+        if (key in rec && !asNonEmptyString(rec[key])) return null
+      }
+      if (rec.project && rec.projectName && rec.project !== rec.projectName) return null
       const agent = asNonEmptyString(rec.agent) ?? 'codex'
       const projectId = asNonEmptyString(rec.projectId)
       const projectName = asNonEmptyString(rec.projectName) ?? asNonEmptyString(rec.project)
@@ -196,7 +200,7 @@ export function buildGodBriefMessage(params: {
     '1. 查项目与工作区：{"action":"list_projects"}',
     '2. 查智能体状态：{"action":"list_agents"}',
     '3. 在项目中创建智能体：{"action":"spawn_agent","projectName":"项目名","agent":"codex","prompt":"任务说明","newWorktree":false,"subscribe":false}',
-    '   - 也可指定 workspaceId 或 projectId；newWorktree:true 会在该项目中新建独立分支与 Worktree。',
+    '   - 项目名必须精确匹配，存在多个工作区时请指定 workspaceId。newWorktree:true 会在该项目中新建独立分支与 Worktree。',
     '   - 重要约定：默认 subscribe 为 false，智能体完成后不会自动回传消息给你；只有在你显式设 subscribe:true 或调用 subscribe_agent 后，Clawca 才会在该智能体 done/blocked/waiting 时把输出推给你。',
     '4. 订阅某个智能体消息：{"action":"subscribe_agent","terminalId":"<terminalId>","watchStates":["done","blocked","waiting"]}',
     '5. 取消订阅：{"action":"unsubscribe_agent","terminalId":"<terminalId>"}',
