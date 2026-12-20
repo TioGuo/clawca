@@ -7,7 +7,24 @@
 ## [Unreleased]
 
 ### Planned
-- 多会话（Session）切换与按需附加当前 Orca Worktree / 终端上下文
+- 常驻 WebSocket 长连接（接收云端 OpenClaw 主动推送与多端实时同步）
+- 按需附加当前 Orca Worktree / 选中代码 / 终端输出作为对话上下文
+
+---
+
+## [0.3.0] - 2026-12-20
+
+### Added
+- **OpenClaw 设置码一键配对**（[`src/setup-code.ts`](./src/setup-code.ts)）：支持直接粘贴 OpenClaw「连接设备」生成的 Base64URL 设置码或 `oc-pair://...` 链接，自动生成并持久化 Ed25519 设备密钥，通过 `bootstrapToken` 签名握手换取长期 `deviceToken` 并加密存入系统钥匙串
+- **载入云端 OpenClaw 历史会话**（[`src/openclaw-client.ts`](./src/openclaw-client.ts)、[`src/worker.ts`](./src/worker.ts)）：新增 `sessions.list`、`chat.history` 与 `chat.abort` RPC 支持，打开面板或配对完成后自动拉取云端会话列表与历史对话，支持下拉切换会话和一键「同步历史」
+- **全高度 HTML 原生主题聊天面板**（[`src/panel.html`](./src/panel.html)，`"whenHidden": "keep"`）：
+  - 支持 **Enter 直接发送**、**Shift+Enter 换行**（内置中文输入法 IME 保护）
+  - 去除消息气泡上的相对时间标签，采用更清爽的左右气泡排版
+  - 支持流式 `deltaText` / `replace` 输出、自动滚到底部、中途「停止」生成、以及回复与代码块一键复制
+
+### Changed
+- 调整 [`README.md`](./README.md) 顶部排版：将 `youtiaostudio` 工作室 Logo 上移至 Clawca 主标下方与 `Clawca by youtiaostudio 🦞🐋` 署名组合展示
+- `orca-plugin.json` 升级至 `0.3.0`（`engines.orca >= 1.4.291`，保持最小权限集 `storage:own` / `secrets:own` / `settings:own` 不变）
 
 ---
 

@@ -7,16 +7,16 @@
 
 ---
 
-## 0. 已落地实现（`v0.2.0`）
+## 0. 已落地实现（`v0.3.0`）
 
-`v0.2.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `components` 侧边栏面板）**，聚焦“在 Orca 内直接和云端 OpenClaw 对话”的最小闭环，不引入额外构建步骤或外部依赖：
+`v0.3.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，聚焦“在 Orca 内像原生聊天窗口一样直连云端 OpenClaw 并同步历史会话”，零构建步骤、零第三方依赖：
 
-- **UI 层（`src/panel.tsx`）**：Orca 右侧活动栏原生组件面板（含 Clawca 鲸钳矢量图标），提供「对话」与「连接配置」两个标签页；遵循 Orca 沙盒规则，面板本身不发网络请求，全部通过 `plugin.request` / `plugin.on` 与 Worker 通信。
+- **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、会话下拉切换与一键同步历史、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
-- **网络与状态层（`src/worker.ts` + `src/openclaw-client.ts`）**：
-  - 使用 Orca 最小权限集：`storage:own`（聊天记录与状态）、`secrets:own`（OS 钥匙串加密保存 Token）、`settings:own`（服务地址与协议项）。
-  - 同时实现 **OpenClaw Gateway WebSocket**（`connect.challenge` → `connect` → `chat.send` → `chat` `delta`/`final` 流式推送）与 **OpenAI 兼容 HTTP**（`/v1/chat/completions`），`auto` 模式支持自动探测与回退。
-  - 实时更新底部状态栏 `clawca-status` 并注册 `clawca.ping` 命令。
+- **网络与认证层（`src/worker.ts` + `src/openclaw-client.ts` + `src/setup-code.ts`）**：
+  - 使用 Orca 最小权限集：`storage:own`、`secrets:own`、`settings:own`。
+  - 支持 **OpenClaw 设置码一键配对**（解码 Base64URL / `oc-pair://`、`Ed25519` 设备密钥挑战签名、`bootstrapToken` 换取长期 `deviceToken` 并存入系统钥匙串）。
+  - 支持 **云端历史与多会话**（`sessions.list`、`chat.history`、`chat.abort`）与 `deltaText`/`replace` 实时流式推送，同时兼容 OpenAI HTTP（`/v1/chat/completions`）自动回退。
 
 ---
 

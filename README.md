@@ -69,9 +69,9 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | 方向 | 说明 | 状态 |
 | --- | --- | --- |
 | **项目基建与规范** | 品牌视觉资产、文档体系、`AGENTS.md`、Git 与 Release 自动化规范 | ✅ `v0.1.0` 已完成 |
-| **Orca 侧边栏云端对话插件** | `trusted-worker` + 侧边栏聊天面板 + 底部状态栏 + 加密 Token + Gateway WS / OpenAI HTTP 双协议自动回退 | ✅ `v0.2.0` 已完成 |
-| **多会话切换与上下文附加** | 在面板内切换 OpenClaw Session、按需附加当前 Orca Worktree / 终端上下文 | 🚧 规划中 (`v0.3.0`) |
-| **双向工作流与自动化** | 打通 Worktree 任务派发、状态回传、Bot 回复与定时 Automation | ⏳ 规划中 (`v0.4.0+`) |
+| **Orca 侧边栏云端对话插件** | `trusted-worker` + 全高度原生主题聊天面板 + 设置码一键配对 + 云端历史会话载入 + `Enter` 发送 / `Shift+Enter` 换行 + 停止生成 | ✅ `v0.3.0` 已完成 |
+| **常驻长连接与上下文联动** | 持久化常驻 WS 实时同步云端推送、按需附加当前 Orca Worktree / 终端上下文 | 🚧 规划中 (`v0.4.0`) |
+| **双向工作流与自动化** | 打通 Worktree 任务派发、状态回传、Bot 回复与定时 Automation | ⏳ 规划中 (`v0.5.0+`) |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 
