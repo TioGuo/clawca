@@ -3,7 +3,20 @@
 > **Where claws meet fins. / 当龙虾钳遇见虎鲸鳍。**  
 > **Clawca by youtiaostudio 🦞🐋**
 
-本文档梳理 **OpenClaw** 与 **Orca** 的能力边界、可选接入面以及 Clawca 的分阶段演进路线。当前仓库处于 `v0.1.0` 初始化阶段，后续将在锁定具体协议与运行形态后逐步落地代码模块。
+本文档梳理 **OpenClaw** 与 **Orca** 的能力边界、已落地的 `v0.2.0` 插件架构以及后续演进路线。
+
+---
+
+## 0. 已落地实现（`v0.2.0`）
+
+`v0.2.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `components` 侧边栏面板）**，聚焦“在 Orca 内直接和云端 OpenClaw 对话”的最小闭环，不引入额外构建步骤或外部依赖：
+
+- **UI 层（`src/panel.tsx`）**：Orca 右侧活动栏原生组件面板（含 Clawca 鲸钳矢量图标），提供「对话」与「连接配置」两个标签页；遵循 Orca 沙盒规则，面板本身不发网络请求，全部通过 `plugin.request` / `plugin.on` 与 Worker 通信。
+  > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
+- **网络与状态层（`src/worker.ts` + `src/openclaw-client.ts`）**：
+  - 使用 Orca 最小权限集：`storage:own`（聊天记录与状态）、`secrets:own`（OS 钥匙串加密保存 Token）、`settings:own`（服务地址与协议项）。
+  - 同时实现 **OpenClaw Gateway WebSocket**（`connect.challenge` → `connect` → `chat.send` → `chat` `delta`/`final` 流式推送）与 **OpenAI 兼容 HTTP**（`/v1/chat/completions`），`auto` 模式支持自动探测与回退。
+  - 实时更新底部状态栏 `clawca-status` 并注册 `clawca.ping` 命令。
 
 ---
 
@@ -83,10 +96,10 @@ flowchart LR
 
 | 版本 | 里程碑 | 核心交付 |
 | --- | --- | --- |
-| **`v0.1.0`** | 项目初始化 | 品牌视觉资产、`AGENTS.md`、`README.md`、核心文档与 Git/Release 流程 |
-| **`v0.2.0`** | 最小可用桥接（MVP） | 选定技术栈（Node/TS 或 Python），跑通 OpenClaw 调用 Orca 状态查询与任务派发最小闭环 |
-| **`v0.3.0`** | Orca Plugin / 双向同步 | 增加 Orca 侧 Plugin 面板或 MCP Server，实现状态回传与双向控制 |
-| **`v0.4.0`** | 自动化与生产加固 | 鉴权策略、错误恢复、远程配对支持与端到端集成测试 |
+| **`v0.1.0`** | 项目初始化 ✅ | 品牌视觉资产、`AGENTS.md`、`README.md`、核心文档与 Git/Release 流程 |
+| **`v0.2.0`** | 云端对话插件（MVP） ✅ | Orca 侧边栏对话面板、加密 Token、Gateway WS + OpenAI HTTP 双协议自动回退、完整单测与场景检查 |
+| **`v0.3.0`** | 多会话与上下文联动 | 切换云端 OpenClaw 会话列表、按需附加当前 Orca Worktree / 终端上下文 |
+| **`v0.4.0`** | 双向工作流与自动化 | OpenClaw 调度 Orca Worktree/终端、权限门控与自动化通知闭环 |
 
 ---
 

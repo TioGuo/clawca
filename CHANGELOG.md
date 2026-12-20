@@ -7,7 +7,24 @@
 ## [Unreleased]
 
 ### Planned
-- OpenClaw ↔ Orca 桥接原型（CLI / Gateway / Plugin 选型确认与最小闭环）
+- 多会话（Session）切换与按需附加当前 Orca Worktree / 终端上下文
+
+---
+
+## [0.2.0] - 2026-12-20
+
+### Added
+- 新增 Orca 原生插件清单 [`orca-plugin.json`](./orca-plugin.json) 与 [`tsconfig.json`](./tsconfig.json)（`trusted-worker` + `components` 面板 + 底部状态栏 + 自定义 Clawca 鲸钳矢量图标）
+- 新增云端 OpenClaw 双协议连接器 [`src/openclaw-client.ts`](./src/openclaw-client.ts)：
+  - 支持 **OpenClaw Gateway WebSocket**（`connect.challenge` / `connect` 握手、`chat.send` 与 `delta`/`final` 流式事件）
+  - 支持 **OpenAI 兼容 HTTP**（`/v1/chat/completions` 与 `/v1/models` / `/health` 探测）
+  - 默认 `auto` 自动检测，WS 不可用时自动回退 HTTP
+- 新增插件 Worker 桥接 [`src/worker.ts`](./src/worker.ts) 与类型契约 [`src/protocol.ts`](./src/protocol.ts)：
+  - Token 通过 Orca `secrets:own` 加密存入 OS 钥匙串
+  - 对话记录与连接状态持久化在 `storage:own`
+  - 实时同步底部状态栏 `Clawca · 在线 / 离线 / 未配置` 并提供命令面板 `Clawca: Test Cloud OpenClaw Connection`
+- 新增 Orca 侧边栏面板 [`src/panel.tsx`](./src/panel.tsx)（对话页 + 连接配置页 + 流式回复 + Markdown 渲染）
+- 新增插件测试与场景检查 [`src/worker.test.ts`](./src/worker.test.ts)、[`src/panel.test.tsx`](./src/panel.test.tsx)、[`src/panel.check.ts`](./src/panel.check.ts)，全部通过 `orca plugin validate`、`orca plugin test` 与 `orca plugin check`
 
 ---
 

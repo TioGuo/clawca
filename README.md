@@ -34,13 +34,36 @@ Clawca 的目标是在两者之间建立稳定、可控、低心智负担的连�
 
 ---
 
+## 快速上手（`v0.2.0`：在 Orca 里和云端 OpenClaw 对话）
+
+Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步骤、零第三方依赖）：
+
+1. **在 Orca 中加载插件**（二选一）：
+   - 从 GitHub 直接安装：
+     ```bash
+     orca plugin install https://github.com/TioGuo/clawca
+     ```
+   - 或在本地开发目录加载：
+     ```bash
+     orca plugin dev load .
+     ```
+   > 首次加载时 Orca 会提示权限确认（`storage:own`、`secrets:own`、`settings:own`），确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
+2. **打开 Clawca 侧边栏面板**：点击 Orca 右侧活动栏的 **Clawca 鲸钳图标**（或运行 `orca plugin open local.clawca --panel chat`）。
+3. **填写云端 OpenClaw 连接信息**：
+   - **OpenClaw 地址**：如 `https://openclaw.example.com`、`wss://...` 或 `http://<云主机IP>:18789`
+   - **Gateway Token**：通过系统钥匙串（`secrets:own`）加密保存，不落明文
+   - **连接协议**：默认「自动检测」，优先使用 **OpenClaw Gateway WebSocket**（支持流式回复），失败自动回退 **OpenAI 兼容 HTTP**（`/v1/chat/completions`）
+4. 点击 **「保存并测试连接」** → 切到 **「对话」** 页即可直接与云端 OpenClaw 聊天。
+
+---
+
 ## 核心规划方向
 
 | 方向 | 说明 | 状态 |
 | --- | --- | --- |
 | **项目基建与规范** | 品牌视觉资产、文档体系、`AGENTS.md`、Git 与 Release 自动化规范 | ✅ `v0.1.0` 已完成 |
-| **连接桥接层（Bridge）** | 基于 `orca` CLI (`--json`) 与 OpenClaw 协议实现基础会话/指令互通 | 🚧 规划中 (`v0.2.0`) |
-| **Orca Plugin 扩展** | 通过 `orca plugin` 在 Orca 内提供 OpenClaw 状态面板、日志与快捷触发 | ⏳ 规划中 (`v0.3.0`) |
+| **Orca 侧边栏云端对话插件** | `trusted-worker` + 侧边栏聊天面板 + 底部状态栏 + 加密 Token + Gateway WS / OpenAI HTTP 双协议自动回退 | ✅ `v0.2.0` 已完成 |
+| **多会话切换与上下文附加** | 在面板内切换 OpenClaw Session、按需附加当前 Orca Worktree / 终端上下文 | 🚧 规划中 (`v0.3.0`) |
 | **双向工作流与自动化** | 打通 Worktree 任务派发、状态回传、Bot 回复与定时 Automation | ⏳ 规划中 (`v0.4.0+`) |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。

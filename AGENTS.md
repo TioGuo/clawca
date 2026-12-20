@@ -86,8 +86,18 @@
 ```text
 Clawca/
 ├── AGENTS.md                 # 本文件：AI 智能体协作与发布规范
-├── README.md                 # 项目主页与快速概览
+├── README.md                 # 项目主页与快速上手
 ├── CHANGELOG.md              # 版本变更记录（按 SemVer 维护）
+├── orca-plugin.json          # Orca 插件清单（v2, trusted-worker + components 面板）
+├── tsconfig.json             # 继承 .orca/types/tsconfig.json（由 orca plugin types 生成）
+├── src/
+│   ├── protocol.ts           # Panel <-> Worker 强类型契约
+│   ├── openclaw-client.ts    # 云端 OpenClaw Gateway WS / OpenAI HTTP 客户端
+│   ├── worker.ts             # Orca trusted-worker（网络代理、钥匙串、持久化、状态栏）
+│   ├── panel.tsx             # Orca 侧边栏聊天与连接配置面板
+│   ├── panel.check.ts        # `orca plugin check` 多状态渲染场景
+│   ├── worker.test.ts        # Worker 单元测试（WS 流式 & HTTP 自动回退）
+│   └── panel.test.tsx        # 面板交互单元测试
 ├── assets/
 │   └── brand/
 │       ├── clawca/           # Clawca 主视觉（svg / png / web / cover）
