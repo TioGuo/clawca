@@ -7,8 +7,21 @@
 ## [Unreleased]
 
 ### Planned
-- 面板顶部「+ 新建会话」按钮
-- 双向工作流与自动化联动
+- 面板顶部「+ 新建会话」按钮与失败消息一键重试
+
+---
+
+## [0.6.0] - 2026-12-20
+
+### Added
+- **一键附带当前终端最近输出 / 报错**（[`src/worker.ts`](./src/worker.ts)、[`src/panel.html`](./src/panel.html)、[`orca-plugin.json`](./orca-plugin.json)）：
+  - 新增只读权限 `terminal:read`，输入框底部新增一次性 **「🖥 终端」** 胶囊开关（点亮后仅在本次发送附带当前工作区终端最后 45 行输出并自动剥离 ANSI 颜色转义符，发完自动复位）
+  - 发送后的消息气泡保留清爽正文并显示轻量 `🖥 终端名 · N行` 标签
+- **云端历史分页加载与面板内关键词搜索**（[`src/openclaw-client.ts`](./src/openclaw-client.ts)、[`src/worker.ts`](./src/worker.ts)、[`src/panel.html`](./src/panel.html)）：
+  - 支持 `chat.history` `offset` / `hasMore` / `nextOffset` 分页，聊天顶部自动显示 **「⬆ 加载更早记录」** 按钮并保持当前滚动位置不跳动（单会话缓存上限提升至 500 条）
+  - 顶部新增 **「🔍」** 搜索按钮与 **`Ctrl+F`** 快捷键，实时过滤当前会话消息并显示命中条数
+- **正式发布与分发支持**：为仓库配置 `orca-plugin` 主题标签，支持 `orca plugin install https://github.com/TioGuo/clawca` 正式安装与 `orca plugin release-entry` 目录条目生成
+- 补充 [`src/worker.test.ts`](./src/worker.test.ts) 终端 ANSI 清洗与云端历史分页回归测试（4/4 通过）
 
 ---
 
