@@ -4,6 +4,11 @@ import {
   PersistentGatewayClient
 } from './gateway-session'
 import {
+  describeGodCommand,
+  parseGodCommands,
+  type GodCommand
+} from './god-protocol'
+import {
   abortOpenClawChat,
   buildGatewayConfig,
   extractTextFromContent,
@@ -24,6 +29,7 @@ import type {
   ClawcaConfigView,
   ClawcaSnapshot,
   ConnectionState,
+  GodMode,
   HistoryMeta,
   OpenClawProtocol,
   OpenClawSessionSummary,
@@ -36,6 +42,19 @@ import {
   isDeviceIdentity,
   type DeviceIdentity
 } from './setup-code'
+import {
+  asGodMode,
+  buildTeamBriefText,
+  executeGodCommand,
+  formatGodExecutionFeedback,
+  queuePendingGodCommands,
+  readManagedAgents,
+  readPendingActions,
+  readTeamState,
+  readTerminalOutputById,
+  saveManagedAgents,
+  savePendingActions
+} from './team-runtime'
 
 const MESSAGES_KEY = 'chat.messages'
 const HISTORY_META_KEY = 'chat.historyMeta'
@@ -49,6 +68,7 @@ const MAX_STORED_MESSAGES = 500
 const HISTORY_PAGE_SIZE = 60
 const MAX_TERMINAL_LINES = 45
 const MAX_TERMINAL_CHARS = 6000
+const MAX_AUTO_GOD_CHAIN = 6
 
 const DEFAULT_HISTORY_META: HistoryMeta = {
   hasMore: false,
@@ -564,12 +584,16 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           }
 
           if (state === 'final' || state === 'done' || state === 'error' || state === 'aborted') {
+            const finalText = latest
             externalStreams.delete(streamKey)
             orca.panels.post('clawca.stream', {
               messageId: `ext-${streamKey}`,
               text: '',
               external: true
             })
+            if (state === 'final' && finalText) {
+              void handleAssistantGodCommands(finalText, eventSession, 0).catch(() => {})
+            }
             if (!historyRefreshPending) {
               historyRefreshPending = true
               void syncCloudSessionsAndHistory()
@@ -588,16 +612,17 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     activeGatewayForDeactivate = gateway
 
     const buildSnapshot = async (): Promise<ClawcaSnapshot> => {
-      const [{ view }, messages, sessions, workspace, history] = await Promise.all([
+      const [{ view }, messages, sessions, workspace, history, team] = await Promise.all([
         readConfig(orca),
         readMessages(orca),
         readSessions(orca),
         readCurrentWorkspace(orca),
-        readHistoryMeta(orca)
+        readHistoryMeta(orca),
+        readTeamState(orca)
       ])
       activeSessionKey = view.sessionKey
       const connection = await readConnection(orca, view.serverUrl, gateway.isConnected())
-      return { config: view, connection, messages, sessions, workspace, history }
+      return { config: view, connection, messages, sessions, workspace, history, team }
     }
 
     const broadcastSnapshot = (targetOrca: OrcaWorkerApi, snapshot: ClawcaSnapshot): void => {
@@ -796,7 +821,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           messages: await readMessages(orca),
           sessions: await readSessions(orca),
           workspace: await readCurrentWorkspace(orca),
-          history: await readHistoryMeta(orca)
+          history: await readHistoryMeta(orca),
+          team: await readTeamState(orca)
         }
         broadcastSnapshot(orca, snapshot)
         return snapshot
@@ -930,6 +956,186 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return snapshot
     })
 
+    const sendInternalTurnToOpenClaw = async (
+      text: string,
+      targetSessionKey: string,
+      autoDepth: number,
+      signal?: AbortSignal
+    ): Promise<void> => {
+      const { view, options } = await buildClientOptions(signal)
+      if (!view.serverUrl) return
+      const existing = await readMessages(orca)
+      const sessionOptions = { ...options, sessionKey: targetSessionKey || view.sessionKey }
+      const replyId = makeMessageId('assistant')
+
+      const prevFlag = localSendInFlight
+      localSendInFlight = true
+      let trackedRunId: string | null = null
+      try {
+        const result = await sendOpenClawChat(sessionOptions, existing, text, undefined, {
+          onRunId: (runId) => {
+            trackedRunId = runId
+            activeLocalRunIds.add(runId)
+          },
+          onDelta: (partialText) => {
+            orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
+          }
+        })
+        await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+
+        const latestMessages = await readMessages(orca)
+        const assistantMessage: ChatMessage = {
+          id: replyId,
+          role: 'assistant',
+          content: result.text,
+          createdAt: Date.now(),
+          protocol: result.protocol
+        }
+        await saveMessages(orca, [...latestMessages, assistantMessage])
+        broadcastSnapshot(orca, await buildSnapshot())
+        await handleAssistantGodCommands(result.text, sessionOptions.sessionKey, autoDepth)
+      } finally {
+        localSendInFlight = prevFlag
+        if (trackedRunId) {
+          const idToClear = trackedRunId
+          const cleanupTimer = setTimeout(() => activeLocalRunIds.delete(idToClear), 5000)
+          if (typeof cleanupTimer === 'object' && cleanupTimer && 'unref' in cleanupTimer) {
+            ;(cleanupTimer as { unref: () => void }).unref()
+          }
+        }
+      }
+    }
+
+    const executeCommandsAndReport = async (
+      commands: readonly GodCommand[],
+      targetSessionKey: string,
+      autoDepth: number,
+      signal?: AbortSignal
+    ): Promise<void> => {
+      const results: Array<{ summary: string; result: Record<string, unknown> }> = []
+      for (const cmd of commands) {
+        const summary = describeGodCommand(cmd)
+        try {
+          const res = await executeGodCommand(orca, cmd, targetSessionKey)
+          results.push({ summary, result: res })
+        } catch (err) {
+          results.push({
+            summary,
+            result: {
+              ok: false,
+              action: cmd.action,
+              error: err instanceof Error ? err.message : String(err)
+            }
+          })
+        }
+      }
+      broadcastSnapshot(orca, await buildSnapshot())
+      const feedback = formatGodExecutionFeedback(results)
+      await sendInternalTurnToOpenClaw(feedback, targetSessionKey, autoDepth + 1, signal)
+    }
+
+    const handleAssistantGodCommands = async (
+      assistantText: string,
+      targetSessionKey: string,
+      autoDepth: number,
+      signal?: AbortSignal
+    ): Promise<void> => {
+      const commands = parseGodCommands(assistantText)
+      if (commands.length === 0) return
+
+      const team = await readTeamState(orca)
+      if (team.godMode === 'off') return
+
+      if (team.godMode === 'approve') {
+        await queuePendingGodCommands(orca, commands, targetSessionKey)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return
+      }
+
+      if (autoDepth >= MAX_AUTO_GOD_CHAIN) {
+        return
+      }
+      await executeCommandsAndReport(commands, targetSessionKey, autoDepth, signal)
+    }
+
+    orca.panels.handle('clawca.setGodMode', async ({ mode }: { mode: GodMode }) => {
+      await orca.settings.set('godMode', asGodMode(mode))
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
+    orca.panels.handle(
+      'clawca.approveAction',
+      async ({ actionId }: { actionId: string }, { signal }) => {
+        const pending = await readPendingActions(orca)
+        const target = pending.find((item) => item.id === actionId)
+        if (!target) {
+          return await buildSnapshot()
+        }
+        await savePendingActions(
+          orca,
+          pending.filter((item) => item.id !== actionId)
+        )
+        broadcastSnapshot(orca, await buildSnapshot())
+
+        let cmd: GodCommand | null = null
+        try {
+          cmd = JSON.parse(target.commandJson) as GodCommand
+        } catch {
+          cmd = null
+        }
+        if (cmd) {
+          await executeCommandsAndReport([cmd], target.sessionKey, 0, signal)
+        }
+        return await buildSnapshot()
+      }
+    )
+
+    orca.panels.handle('clawca.rejectAction', async ({ actionId }: { actionId: string }) => {
+      const pending = await readPendingActions(orca)
+      await savePendingActions(
+        orca,
+        pending.filter((item) => item.id !== actionId)
+      )
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
+    orca.panels.handle(
+      'clawca.toggleAgentSubscription',
+      async ({ terminalId, subscribed }: { terminalId: string; subscribed: boolean }) => {
+        const { view } = await readConfig(orca)
+        await executeGodCommand(
+          orca,
+          subscribed
+            ? { action: 'subscribe_agent', terminalId }
+            : { action: 'unsubscribe_agent', terminalId },
+          view.sessionKey
+        )
+        const snapshot = await buildSnapshot()
+        broadcastSnapshot(orca, snapshot)
+        return snapshot
+      }
+    )
+
+    orca.panels.handle('clawca.closeAgent', async ({ terminalId }: { terminalId: string }) => {
+      const { view } = await readConfig(orca)
+      await executeGodCommand(orca, { action: 'close_agent', terminalId }, view.sessionKey)
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
+    orca.panels.handle('clawca.syncTeamProtocol', async (_input, { signal }) => {
+      const { view } = await readConfig(orca)
+      if (!view.serverUrl) return await buildSnapshot()
+      const brief = await buildTeamBriefText(orca)
+      await sendInternalTurnToOpenClaw(brief, view.sessionKey, 0, signal)
+      return await buildSnapshot()
+    })
+
     orca.panels.handle('clawca.refreshWorkspace', async () => {
       const workspace = await readCurrentWorkspace(orca)
       const snapshot = await buildSnapshot()
@@ -978,11 +1184,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const cleanText = text.trim()
         const attachmentList = Array.isArray(attachments) ? attachments : []
         const { view, prevConnection, options } = await buildClientOptions(signal)
-        const [existing, sessions, workspace, history] = await Promise.all([
+        const [existing, sessions, workspace, history, team] = await Promise.all([
           readMessages(orca),
           readSessions(orca),
           readCurrentWorkspace(orca),
-          readHistoryMeta(orca)
+          readHistoryMeta(orca),
+          readTeamState(orca)
         ])
 
         const terminalTail = includeTerminalOutput
@@ -1019,7 +1226,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           messages: withUser,
           sessions,
           workspace,
-          history
+          history,
+          team
         })
 
         const replyId = makeMessageId('assistant')
@@ -1059,6 +1267,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             checkedAt: Date.now()
           }
           await saveConnection(orca, nextConnection)
+          broadcastSnapshot(orca, await buildSnapshot())
+          await handleAssistantGodCommands(result.text, view.sessionKey, 0, signal)
           const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -1088,7 +1298,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             messages: updatedMessages,
             sessions,
             workspace,
-            history
+            history,
+            team
           }
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -1109,6 +1320,53 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       void buildSnapshot().then((snapshot) => {
         broadcastSnapshot(orca, snapshot)
       })
+    })
+
+    orca.events.on('agent.status.changed', (event) => {
+      if (!event.terminalId) return
+      void (async () => {
+        const agents = await readManagedAgents(orca)
+        const target = agents.find((item) => item.terminalId === event.terminalId)
+        if (!target || target.state === 'closed') return
+
+        const nextState = event.state
+        const shouldNotify =
+          target.subscribed &&
+          target.watchStates.includes(nextState as 'done' | 'blocked' | 'waiting') &&
+          target.lastReportedStateAt !== event.receivedAt
+
+        const updated = agents.map((item) =>
+          item.terminalId === event.terminalId
+            ? {
+                ...item,
+                state: nextState,
+                updatedAt: Date.now(),
+                ...(shouldNotify ? { lastReportedStateAt: event.receivedAt } : {})
+              }
+            : item
+        )
+        await saveManagedAgents(orca, updated)
+        broadcastSnapshot(orca, await buildSnapshot())
+
+        if (!shouldNotify) return
+
+        const tail = await readTerminalOutputById(orca, target.terminalId, 45)
+        const report = [
+          '[Clawca 订阅智能体消息]',
+          `- terminalId：${target.terminalId}`,
+          `- 智能体：${target.agent}`,
+          target.projectName ? `- 项目：${target.projectName}` : null,
+          target.workspaceName ? `- 工作区：${target.workspaceName}` : null,
+          `- 最新状态：${nextState}`,
+          tail.output
+            ? `- 终端最后 ${tail.lineCount} 行输出：\n\`\`\`text\n${tail.output}\n\`\`\``
+            : '- 终端输出：（无新输出）'
+        ]
+          .filter(Boolean)
+          .join('\n')
+
+        await sendInternalTurnToOpenClaw(report, target.sessionKey, 0).catch(() => {})
+      })()
     })
 
     orca.commands.register('clawca.ping', async () => {
