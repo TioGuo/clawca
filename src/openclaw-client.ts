@@ -60,6 +60,9 @@ export interface SessionsListResult {
 export interface ChatHistoryLoadResult {
   messages: ChatMessage[]
   sessionKey: string
+  hasMore: boolean
+  nextOffset: number | null
+  totalMessages: number | null
   issuedDeviceToken?: string
   issuedScopes?: string[]
 }
@@ -937,7 +940,8 @@ export async function listOpenClawSessions(
 export async function loadOpenClawHistory(
   options: OpenClawClientOptions,
   sessionKey: string,
-  limit = 100
+  limit = 60,
+  offset = 0
 ): Promise<ChatHistoryLoadResult> {
   normalizeBaseUrl(options.serverUrl)
   const targetKey = sessionKey.trim() || 'agent:main:main'
@@ -946,7 +950,8 @@ export async function loadOpenClawHistory(
     'chat.history',
     {
       sessionKey: targetKey,
-      limit
+      limit,
+      ...(offset > 0 ? { offset } : {})
     }
   )
 
@@ -966,7 +971,7 @@ export async function loadOpenClawHistory(
     const id =
       (typeof rec.id === 'string' && rec.id.trim()) ||
       (typeof rec.messageId === 'string' && rec.messageId.trim()) ||
-      `hist-${index}`
+      `hist-${offset}-${index}`
 
     const createdAt =
       typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)
@@ -984,9 +989,24 @@ export async function loadOpenClawHistory(
     })
   }
 
+  const hasMore = Boolean(payload?.hasMore)
+  const nextOffset =
+    typeof payload?.nextOffset === 'number' && Number.isFinite(payload.nextOffset)
+      ? payload.nextOffset
+      : hasMore
+        ? offset + rawMessages.length
+        : null
+  const totalMessages =
+    typeof payload?.totalMessages === 'number' && Number.isFinite(payload.totalMessages)
+      ? payload.totalMessages
+      : null
+
   return {
     messages,
     sessionKey: targetKey,
+    hasMore,
+    nextOffset,
+    totalMessages,
     ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
     ...(issuedScopes ? { issuedScopes } : {})
   }

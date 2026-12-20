@@ -50,6 +50,11 @@ export interface ChatAttachmentMeta {
   isImage: boolean
 }
 
+export interface OrcaTerminalSummary {
+  id: string
+  title: string
+}
+
 export interface OrcaWorkspaceContext {
   workspaceId: string | null
   project: string | null
@@ -58,12 +63,24 @@ export interface OrcaWorkspaceContext {
   path: string | null
   hostId: string | null
   terminalTitles: string[]
+  terminals: OrcaTerminalSummary[]
 }
 
 export interface ChatWorkspaceMeta {
   project: string | null
   displayName: string
   branch: string | null
+}
+
+export interface ChatTerminalMeta {
+  title: string
+  lineCount: number
+}
+
+export interface HistoryMeta {
+  hasMore: boolean
+  nextOffset: number | null
+  totalMessages: number | null
 }
 
 export interface ChatMessage {
@@ -74,6 +91,7 @@ export interface ChatMessage {
   protocol?: Exclude<ActiveProtocol, null>
   attachments?: ChatAttachmentMeta[]
   workspaceContext?: ChatWorkspaceMeta
+  terminalOutput?: ChatTerminalMeta
   error?: boolean
 }
 
@@ -90,6 +108,7 @@ export interface ClawcaSnapshot {
   messages: ChatMessage[]
   sessions: OpenClawSessionSummary[]
   workspace: OrcaWorkspaceContext | null
+  history: HistoryMeta
 }
 
 declare module 'orca' {
@@ -102,12 +121,15 @@ declare module 'orca' {
     'clawca.listSessions': { output: ClawcaSnapshot }
     'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
     'clawca.syncHistory': { output: ClawcaSnapshot }
+    'clawca.loadMoreHistory': { output: ClawcaSnapshot }
     'clawca.refreshWorkspace': { output: OrcaWorkspaceContext | null }
     'clawca.sendMessage': {
       input: {
         text: string
         attachments?: ChatAttachmentInput[]
         includeWorkspaceContext?: boolean
+        includeTerminalOutput?: boolean
+        terminalId?: string
       }
       output: ClawcaSnapshot
     }
