@@ -468,7 +468,7 @@
       }
 
       .msg-ctx-chip {
-        display: inline-flex;
+        display: block;
         align-items: center;
         gap: 4px;
         padding: 1px 6px;
@@ -485,7 +485,7 @@
       }
 
       .msg-term-chip {
-        display: inline-flex;
+        display: block;
         align-items: center;
         gap: 4px;
         padding: 1px 6px;
@@ -579,6 +579,13 @@
         justify-content: space-between;
         gap: 8px;
         margin-bottom: 4px;
+      }
+
+      .msg-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 2px;
       }
 
       .msg-author {
@@ -1868,6 +1875,38 @@
         els.btnSyncHistory.textContent = state.syncing ? '同步中...' : '同步历史'
       }
 
+      function messageAction(label, handler) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'msg-copy'
+        button.textContent = label
+        button.onclick = () => handler(button)
+        return button
+      }
+
+      function messageActions(msg) {
+        const actions = document.createElement('div')
+        actions.className = 'msg-actions'
+        const input = els.draftInput
+        const insert = (text, before) => {
+          const draft = input.value
+          input.value = before ? text + '\n\n' + draft : (draft ? draft + '\n\n' : '') + text
+          input.dispatchEvent(new Event('input'))
+          input.focus()
+          input.setSelectionRange(input.value.length, input.value.length)
+        }
+        if (msg.role === 'user') {
+          const edit = messageAction('编辑重发', () => insert(msg.content, false))
+          edit.title = '将文字追加到草稿，原消息保持不变。附件需重新选择。'
+          actions.appendChild(edit)
+        } else if (!msg.error) {
+          actions.appendChild(messageAction('引用', () =>
+            insert(msg.content.split('\n').map(line => '> ' + line).join('\n'), true)))
+        }
+        actions.appendChild(messageAction('复制', button => void copyText(msg.content, button)))
+        return actions
+      }
+
       function renderMessages(forceScroll = false) {
         const shouldScroll = forceScroll || isNearBottom()
         const cfg = state.snapshot.config
@@ -1949,12 +1988,14 @@
                 const ctxChip = document.createElement('span')
                 ctxChip.className = 'msg-ctx-chip'
                 ctxChip.textContent = `📁 ${formatWorkspaceLabel(msg.workspaceContext)}`
+                ctxChip.title = ctxChip.textContent
                 metaRow.appendChild(ctxChip)
               }
               if (msg.terminalOutput) {
                 const termChip = document.createElement('span')
                 termChip.className = 'msg-term-chip'
                 termChip.textContent = `🖥 ${msg.terminalOutput.title} · ${msg.terminalOutput.lineCount}行`
+                termChip.title = termChip.textContent
                 metaRow.appendChild(termChip)
               }
               bubble.appendChild(metaRow)
@@ -1986,6 +2027,7 @@
               textEl.className = 'msg-user-text'
               textEl.textContent = msg.content
               bubble.appendChild(textEl)
+              bubble.appendChild(messageActions(msg))
             }
           } else {
             const head = document.createElement('div')
@@ -1993,13 +2035,8 @@
             const author = document.createElement('span')
             author.className = 'msg-author'
             author.textContent = msg.error ? '错误' : 'OpenClaw'
-            const copyBtn = document.createElement('button')
-            copyBtn.className = 'msg-copy'
-            copyBtn.type = 'button'
-            copyBtn.textContent = '复制'
-            copyBtn.addEventListener('click', () => void copyText(msg.content, copyBtn))
             head.appendChild(author)
-            head.appendChild(copyBtn)
+            head.appendChild(messageActions(msg))
             bubble.appendChild(head)
 
             const body = document.createElement('div')
