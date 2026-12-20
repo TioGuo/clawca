@@ -1161,20 +1161,12 @@ async function chatOpenAiHttp(
   const startedAt = Date.now()
 
   const recentMessages: Array<{ role: string; content: unknown }> = history
-    .filter((m) => !m.error && m.content.trim().length > 0)
+    .filter((m) => !m.error && !m.failedSend && m.content.trim().length > 0)
     .slice(-24)
     .map((m) => ({ role: m.role, content: m.content }))
 
   const userContent = buildHttpUserContent(text, attachments)
-  if (
-    recentMessages.length > 0 &&
-    recentMessages[recentMessages.length - 1]?.role === 'user' &&
-    recentMessages[recentMessages.length - 1]?.content === text
-  ) {
-    recentMessages[recentMessages.length - 1] = { role: 'user', content: userContent }
-  } else {
-    recentMessages.push({ role: 'user', content: userContent })
-  }
+  recentMessages.push({ role: 'user', content: userContent })
 
   const res = await fetchWithTimeout(
     fetchImpl,

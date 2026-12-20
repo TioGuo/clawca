@@ -130,6 +130,7 @@ export type ChatMessage = {
   workspaceContext?: ChatWorkspaceMeta
   terminalOutput?: ChatTerminalMeta
   error?: boolean
+  failedSend?: boolean
 }
 
 export type OpenClawSessionSummary = {

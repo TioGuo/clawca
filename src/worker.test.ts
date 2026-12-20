@@ -936,3 +936,19 @@ test('new sessions retain local names and pins without sending a chat turn', asy
   assert.deepEqual(other.sessions, [])
   await worker.deactivate()
 })
+
+test('failed HTTP turns and error details stay out of retry context', async () => {
+  const bodies: string[] = []
+  const worker = await mountWorker({
+    default: createWorkerActivator({ fetchImpl: async (_, init) => {
+      bodies.push(String(init?.body))
+      if (bodies.length === 1) throw new Error('offline')
+      return Response.json({ choices: [{ message: { content: 'ok' } }] })
+    } }), deactivate
+  }, { host: mockHost({ settings: { serverUrl: 'https://retry.test', protocol: 'openai-http' } }) })
+  const failed = await worker.request('clawca.sendMessage', { text: 'draft' })
+  assert.equal(failed.messages[0].failedSend, true)
+  await worker.request('clawca.sendMessage', { text: 'edited' })
+  assert.deepEqual(JSON.parse(bodies[1]).messages, [{ role: 'user', content: 'edited' }])
+  await worker.deactivate()
+})

@@ -1309,7 +1309,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         sendsInFlight++
 
         try {
-          const result = await sendOpenClawChat(options, withUser, outgoingText, attachmentList, {
+          const result = await sendOpenClawChat(options, existing, outgoingText, attachmentList, {
             onRunId: rememberRun,
             onDelta: (partialText) => {
               if (view.sessionKey !== activeSessionKey) return
@@ -1340,7 +1340,19 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           }
           await saveConnection(orca, nextConnection)
           broadcastSnapshot(orca, await buildSnapshot())
-          if (epoch === teamEpoch) await handleAssistantGodCommands(result.text, view.sessionKey, 0, signal)
+          if (epoch === teamEpoch) {
+            try {
+              await handleAssistantGodCommands(result.text, view.sessionKey, 0, signal)
+            } catch (err) {
+              // The user turn succeeded. Never offer to repeat it on a reporting failure.
+              const detail = err instanceof Error ? err.message : String(err)
+              const latest = await readMessages(orca, view)
+              await saveMessages(orca, view, [...latest, {
+                id: makeMessageId('assistant'), role: 'assistant', createdAt: Date.now(), error: true,
+                content: '消息已送达，军团操作或回传失败。请核对执行记录。' + detail
+              }])
+            }
+          }
           const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -1354,7 +1366,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             createdAt: Date.now(),
             error: true
           }
-          await saveMessages(orca, view, [...withUser, errorMessage])
+          const current = await readMessages(orca, view)
+          const failed = current.map(item => item.id === userMessage.id ? { ...item, failedSend: true } : item)
+          await saveMessages(orca, view, [...failed, errorMessage])
           const nextConnection: ConnectionState = {
             status: isConfig ? 'unconfigured' : 'error',
             activeProtocol: (prevConnection.activeProtocol ?? null) as ActiveProtocol,
