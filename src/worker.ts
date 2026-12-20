@@ -1,14 +1,22 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  type GatewayFrame,
+  PersistentGatewayClient
+} from './gateway-session'
+import {
   abortOpenClawChat,
+  buildGatewayConfig,
+  extractTextFromContent,
   listOpenClawSessions,
   loadOpenClawHistory,
   OpenClawError,
   pingOpenClaw,
-  sendOpenClawChat
+  sendOpenClawChat,
+  toAttachmentMeta
 } from './openclaw-client'
 import type {
   ActiveProtocol,
+  ChatAttachmentInput,
   ChatMessage,
   ClawcaConfigPatch,
   ClawcaConfigView,
@@ -38,6 +46,13 @@ export interface WorkerRuntimeDeps {
   WebSocketImpl?: typeof WebSocket
 }
 
+let activeGatewayForDeactivate: PersistentGatewayClient | null = null
+
+export function deactivate(): void {
+  activeGatewayForDeactivate?.dispose()
+  activeGatewayForDeactivate = null
+}
+
 function asString(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback
 }
@@ -61,6 +76,7 @@ function defaultConnection(serverUrl: string): ConnectionState {
     return {
       status: 'unconfigured',
       activeProtocol: null,
+      liveConnected: false,
       latencyMs: null,
       detail: '尚未配置云端 OpenClaw 地址（可直接粘贴设置码一键配对）',
       checkedAt: null
@@ -69,6 +85,7 @@ function defaultConnection(serverUrl: string): ConnectionState {
   return {
     status: 'idle',
     activeProtocol: null,
+    liveConnected: false,
     latencyMs: null,
     detail: '已保存地址，点击「测试连接」验证云端 OpenClaw',
     checkedAt: null
@@ -218,12 +235,15 @@ async function saveSessions(
 
 async function readConnection(
   orca: OrcaWorkerApi,
-  serverUrl: string
+  serverUrl: string,
+  liveConnected = false
 ): Promise<ConnectionState> {
   if (!serverUrl.trim()) return defaultConnection('')
   const stored = await orca.storage.get(CONNECTION_KEY)
-  if (isConnectionState(stored)) return stored
-  return defaultConnection(serverUrl)
+  if (isConnectionState(stored)) {
+    return { ...stored, liveConnected }
+  }
+  return { ...defaultConnection(serverUrl), liveConnected }
 }
 
 async function saveConnection(orca: OrcaWorkerApi, state: ConnectionState): Promise<void> {
@@ -243,7 +263,9 @@ async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promi
           : 'neutral'
   const text =
     state.status === 'connected'
-      ? 'Clawca · 在线'
+      ? state.liveConnected
+        ? 'Clawca · 长连接'
+        : 'Clawca · 在线'
       : state.status === 'error'
         ? 'Clawca · 离线'
         : state.status === 'idle'
@@ -262,29 +284,134 @@ async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promi
   }
 }
 
-async function buildSnapshot(orca: OrcaWorkerApi): Promise<ClawcaSnapshot> {
-  const [{ view }, messages, sessions] = await Promise.all([
-    readConfig(orca),
-    readMessages(orca),
-    readSessions(orca)
-  ])
-  const connection = await readConnection(orca, view.serverUrl)
-  return { config: view, connection, messages, sessions }
-}
-
-function broadcastSnapshot(orca: OrcaWorkerApi, snapshot: ClawcaSnapshot): void {
-  orca.panels.post('clawca.stateChanged', snapshot)
-}
-
 export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
-    const buildClientOptions = async (
-      signal?: AbortSignal,
-      overrideTimeoutMs?: number
-    ) => {
+    const activeLocalRunIds = new Set<string>()
+    const externalStreams = new Map<string, string>()
+    let localSendInFlight = false
+    let activeSessionKey = 'agent:main:main'
+    let historyRefreshPending = false
+
+    const gateway = new PersistentGatewayClient(
+      {
+        onHello: (info) => {
+          void persistIssuedDeviceAuth(orca, info.issuedDeviceToken, info.issuedScopes)
+        },
+        onStatus: (state, detail) => {
+          void readConfig(orca).then(async ({ view }) => {
+            if (!view.serverUrl) return
+            const prev = await readConnection(orca, view.serverUrl, state === 'connected')
+            if (state === 'connected') {
+              const next: ConnectionState = {
+                ...prev,
+                status: 'connected',
+                activeProtocol: 'gateway-ws',
+                liveConnected: true,
+                checkedAt: Date.now()
+              }
+              await saveConnection(orca, next)
+              broadcastSnapshot(orca, await buildSnapshot())
+            } else if (state === 'disconnected' && prev.activeProtocol === 'gateway-ws') {
+              const next: ConnectionState = {
+                ...prev,
+                liveConnected: false,
+                ...(detail ? { detail } : {})
+              }
+              await saveConnection(orca, next)
+              broadcastSnapshot(orca, await buildSnapshot())
+            }
+          })
+        },
+        onEvent: (frame: GatewayFrame) => {
+          if (frame.type !== 'event') return
+          if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
+          if (localSendInFlight) return
+
+          const payload = frame.payload ?? {}
+          const runId = typeof payload.runId === 'string' ? payload.runId : ''
+          if (runId && activeLocalRunIds.has(runId)) return
+
+          const eventSession =
+            typeof payload.sessionKey === 'string' && payload.sessionKey.trim()
+              ? payload.sessionKey.trim()
+              : activeSessionKey
+          if (eventSession !== activeSessionKey) return
+
+          const state = typeof payload.state === 'string' ? payload.state : ''
+          const streamKey = runId || eventSession
+          const messageObj =
+            payload.message && typeof payload.message === 'object'
+              ? (payload.message as Record<string, unknown>)
+              : null
+          const messageText = messageObj ? extractTextFromContent(messageObj.content) : ''
+
+          let latest = externalStreams.get(streamKey) ?? ''
+          if (messageText) {
+            latest = messageText
+          } else if (typeof payload.deltaText === 'string' && payload.deltaText.length > 0) {
+            latest = payload.replace ? payload.deltaText : `${latest}${payload.deltaText}`
+          } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
+            latest += payload.delta
+          } else if (typeof payload.text === 'string' && payload.text.length > 0) {
+            latest = payload.text
+          }
+
+          if (state === 'delta' || frame.event === 'chat.stream') {
+            if (latest) {
+              externalStreams.set(streamKey, latest)
+              orca.panels.post('clawca.stream', {
+                messageId: `ext-${streamKey}`,
+                text: latest,
+                external: true
+              })
+            }
+            return
+          }
+
+          if (state === 'final' || state === 'done' || state === 'error' || state === 'aborted') {
+            externalStreams.delete(streamKey)
+            orca.panels.post('clawca.stream', {
+              messageId: `ext-${streamKey}`,
+              text: '',
+              external: true
+            })
+            if (!historyRefreshPending) {
+              historyRefreshPending = true
+              void syncCloudSessionsAndHistory()
+                .catch(() => {})
+                .finally(() => {
+                  historyRefreshPending = false
+                })
+            }
+          }
+        }
+      },
+      deps.WebSocketImpl
+    )
+
+    activeGatewayForDeactivate?.dispose()
+    activeGatewayForDeactivate = gateway
+
+    const buildSnapshot = async (): Promise<ClawcaSnapshot> => {
+      const [{ view }, messages, sessions] = await Promise.all([
+        readConfig(orca),
+        readMessages(orca),
+        readSessions(orca)
+      ])
+      activeSessionKey = view.sessionKey
+      const connection = await readConnection(orca, view.serverUrl, gateway.isConnected())
+      return { config: view, connection, messages, sessions }
+    }
+
+    const broadcastSnapshot = (targetOrca: OrcaWorkerApi, snapshot: ClawcaSnapshot): void => {
+      targetOrca.panels.post('clawca.stateChanged', snapshot)
+    }
+
+    const buildClientOptions = async (signal?: AbortSignal, overrideTimeoutMs?: number) => {
       const { view, token, deviceToken, deviceScopes } = await readConfig(orca)
+      activeSessionKey = view.sessionKey
       const deviceIdentity = await getOrCreateDeviceIdentity(orca)
-      const prevConnection = await readConnection(orca, view.serverUrl)
+      const prevConnection = await readConnection(orca, view.serverUrl, gateway.isConnected())
       return {
         view,
         prevConnection,
@@ -301,8 +428,20 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           timeoutMs: overrideTimeoutMs ?? view.timeoutSeconds * 1000,
           signal,
           fetchImpl: deps.fetchImpl,
-          WebSocketImpl: deps.WebSocketImpl
+          WebSocketImpl: deps.WebSocketImpl,
+          persistentClient: gateway
         }
+      }
+    }
+
+    const warmPersistentConnection = async (): Promise<void> => {
+      const { view, options } = await buildClientOptions(undefined, 20_000)
+      if (!view.serverUrl || view.protocol === 'openai-http') return
+      if (!view.hasDeviceToken && !view.hasToken) return
+      try {
+        await gateway.ensureConnected(buildGatewayConfig(options))
+      } catch {
+        // Background warm-up is best-effort; explicit user actions surface errors.
       }
     }
 
@@ -312,23 +451,23 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     ): Promise<ClawcaSnapshot> => {
       const { view, prevConnection, options } = await buildClientOptions(signal, 25_000)
       if (!view.serverUrl || view.protocol === 'openai-http') {
-        return await buildSnapshot(orca)
+        return await buildSnapshot()
       }
 
       const activeKey = targetSessionKey?.trim() || view.sessionKey
+      activeSessionKey = activeKey
       if (targetSessionKey && activeKey !== view.sessionKey) {
         await orca.settings.set('sessionKey', activeKey)
       }
 
-      let sessions = await readSessions(orca)
       let messages = await readMessages(orca)
 
       try {
         const listed = await listOpenClawSessions(options, 30)
         await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
-        sessions = await saveSessions(orca, listed.sessions)
+        await saveSessions(orca, listed.sessions)
       } catch {
-        // Some gateway setups restrict sessions.list; still attempt chat.history for activeKey.
+        // Some gateway setups restrict sessions.list; still attempt chat.history.
       }
 
       try {
@@ -339,6 +478,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           await saveConnection(orca, {
             status: 'connected',
             activeProtocol: 'gateway-ws',
+            liveConnected: gateway.isConnected(),
             latencyMs: prevConnection.latencyMs,
             detail: `已同步云端历史（${messages.length} 条消息）`,
             checkedAt: Date.now()
@@ -348,7 +488,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         // Keep existing cached messages if history RPC is unavailable on this server.
       }
 
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
     }
@@ -356,9 +496,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     const runConnectionCheck = async (signal?: AbortSignal): Promise<ConnectionState> => {
       const { view, prevConnection, options } = await buildClientOptions(signal, 30_000)
       if (!view.serverUrl) {
+        gateway.disconnect(true)
         const next = defaultConnection('')
         await saveConnection(orca, next)
-        broadcastSnapshot(orca, await buildSnapshot(orca))
+        broadcastSnapshot(orca, await buildSnapshot())
         return next
       }
 
@@ -368,6 +509,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const next: ConnectionState = {
           status: 'connected',
           activeProtocol: result.protocol,
+          liveConnected: result.protocol === 'gateway-ws' && gateway.isConnected(),
           latencyMs: result.latencyMs,
           detail: result.detail,
           checkedAt: Date.now()
@@ -376,7 +518,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         if (result.protocol === 'gateway-ws') {
           await syncCloudSessionsAndHistory(signal)
         } else {
-          broadcastSnapshot(orca, await buildSnapshot(orca))
+          broadcastSnapshot(orca, await buildSnapshot())
         }
         return next
       } catch (err) {
@@ -384,23 +526,25 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const next: ConnectionState = {
           status: 'error',
           activeProtocol: prevConnection.activeProtocol,
+          liveConnected: false,
           latencyMs: null,
           detail: message,
           checkedAt: Date.now()
         }
         await saveConnection(orca, next)
-        broadcastSnapshot(orca, await buildSnapshot(orca))
+        broadcastSnapshot(orca, await buildSnapshot())
         return next
       }
     }
 
     orca.panels.handle('clawca.state', async () => {
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       await syncStatusBar(orca, snapshot.connection)
       return snapshot
     })
 
     orca.panels.handle('clawca.saveConfig', async (patch: ClawcaConfigPatch) => {
+      gateway.disconnect(true)
       if (typeof patch.serverUrl === 'string') {
         await orca.settings.set('serverUrl', patch.serverUrl.trim())
       }
@@ -422,100 +566,102 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
       const { view } = await readConfig(orca)
       await saveConnection(orca, defaultConnection(view.serverUrl))
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
     })
 
-    orca.panels.handle(
-      'clawca.connectWithSetupCode',
-      async ({ setupCode }, { signal }) => {
-        let decoded
-        try {
-          decoded = decodeSetupCode(setupCode)
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err)
-          const { view } = await readConfig(orca)
-          const failed: ConnectionState = {
-            status: 'error',
-            activeProtocol: null,
-            latencyMs: null,
-            detail,
-            checkedAt: Date.now()
-          }
-          await saveConnection(orca, failed)
-          const snapshot: ClawcaSnapshot = {
-            config: view,
-            connection: failed,
-            messages: await readMessages(orca),
-            sessions: await readSessions(orca)
-          }
-          broadcastSnapshot(orca, snapshot)
-          return snapshot
-        }
-
-        const deviceIdentity = await getOrCreateDeviceIdentity(orca)
-        const { view: currentView } = await readConfig(orca)
-        const candidates = Array.from(new Set([decoded.url, ...(decoded.urls ?? [])]))
-
-        let lastError: unknown = null
-        for (const candidateUrl of candidates) {
-          try {
-            const result = await pingOpenClaw({
-              serverUrl: candidateUrl,
-              bootstrapToken: decoded.bootstrapToken,
-              deviceIdentity,
-              protocol: 'gateway-ws',
-              sessionKey: currentView.sessionKey,
-              model: currentView.model,
-              timeoutMs: Math.min(currentView.timeoutSeconds * 1000, 30_000),
-              signal,
-              fetchImpl: deps.fetchImpl,
-              WebSocketImpl: deps.WebSocketImpl
-            })
-
-            await orca.settings.set('serverUrl', candidateUrl)
-            await orca.settings.set('protocol', 'gateway-ws')
-            await orca.secrets.delete(TOKEN_SECRET_KEY)
-            await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
-
-            const next: ConnectionState = {
-              status: 'connected',
-              activeProtocol: 'gateway-ws',
-              latencyMs: result.latencyMs,
-              detail: result.issuedDeviceToken
-                ? `设置码配对成功（${candidateUrl}，${result.latencyMs}ms），设备凭据已加密保存`
-                : result.detail,
-              checkedAt: Date.now()
-            }
-            await saveConnection(orca, next)
-            return await syncCloudSessionsAndHistory(signal)
-          } catch (err) {
-            lastError = err
-            if (err instanceof OpenClawError && err.code === 'auth') {
-              break
-            }
-          }
-        }
-
-        await orca.settings.set('serverUrl', decoded.url)
-        await orca.settings.set('protocol', 'gateway-ws')
-        const detail = lastError instanceof Error ? lastError.message : String(lastError ?? '配对失败')
+    orca.panels.handle('clawca.connectWithSetupCode', async ({ setupCode }, { signal }) => {
+      gateway.disconnect(true)
+      let decoded
+      try {
+        decoded = decodeSetupCode(setupCode)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        const { view } = await readConfig(orca)
         const failed: ConnectionState = {
           status: 'error',
           activeProtocol: null,
+          liveConnected: false,
           latencyMs: null,
           detail,
           checkedAt: Date.now()
         }
         await saveConnection(orca, failed)
-        const snapshot = await buildSnapshot(orca)
+        const snapshot: ClawcaSnapshot = {
+          config: view,
+          connection: failed,
+          messages: await readMessages(orca),
+          sessions: await readSessions(orca)
+        }
         broadcastSnapshot(orca, snapshot)
         return snapshot
       }
-    )
+
+      const deviceIdentity = await getOrCreateDeviceIdentity(orca)
+      const { view: currentView } = await readConfig(orca)
+      const candidates = Array.from(new Set([decoded.url, ...(decoded.urls ?? [])]))
+
+      let lastError: unknown = null
+      for (const candidateUrl of candidates) {
+        try {
+          const result = await pingOpenClaw({
+            serverUrl: candidateUrl,
+            bootstrapToken: decoded.bootstrapToken,
+            deviceIdentity,
+            protocol: 'gateway-ws',
+            sessionKey: currentView.sessionKey,
+            model: currentView.model,
+            timeoutMs: Math.min(currentView.timeoutSeconds * 1000, 30_000),
+            signal,
+            fetchImpl: deps.fetchImpl,
+            WebSocketImpl: deps.WebSocketImpl
+          })
+
+          await orca.settings.set('serverUrl', candidateUrl)
+          await orca.settings.set('protocol', 'gateway-ws')
+          await orca.secrets.delete(TOKEN_SECRET_KEY)
+          await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+
+          const next: ConnectionState = {
+            status: 'connected',
+            activeProtocol: 'gateway-ws',
+            liveConnected: false,
+            latencyMs: result.latencyMs,
+            detail: result.issuedDeviceToken
+              ? `设置码配对成功（${candidateUrl}，${result.latencyMs}ms），设备凭据已加密保存`
+              : result.detail,
+            checkedAt: Date.now()
+          }
+          await saveConnection(orca, next)
+          return await syncCloudSessionsAndHistory(signal)
+        } catch (err) {
+          lastError = err
+          if (err instanceof OpenClawError && err.code === 'auth') {
+            break
+          }
+        }
+      }
+
+      await orca.settings.set('serverUrl', decoded.url)
+      await orca.settings.set('protocol', 'gateway-ws')
+      const detail = lastError instanceof Error ? lastError.message : String(lastError ?? '配对失败')
+      const failed: ConnectionState = {
+        status: 'error',
+        activeProtocol: null,
+        liveConnected: false,
+        latencyMs: null,
+        detail,
+        checkedAt: Date.now()
+      }
+      await saveConnection(orca, failed)
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
 
     orca.panels.handle('clawca.clearToken', async () => {
+      gateway.disconnect(true)
       await Promise.all([
         orca.secrets.delete(TOKEN_SECRET_KEY),
         orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
@@ -524,7 +670,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       ])
       const { view } = await readConfig(orca)
       await saveConnection(orca, defaultConnection(view.serverUrl))
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
     })
@@ -536,18 +682,19 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     orca.panels.handle('clawca.listSessions', async (_input, { signal }) => {
       const { view, options } = await buildClientOptions(signal, 20_000)
       if (!view.serverUrl || view.protocol === 'openai-http') {
-        return await buildSnapshot(orca)
+        return await buildSnapshot()
       }
       const listed = await listOpenClawSessions(options, 30)
       await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
       await saveSessions(orca, listed.sessions)
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
     })
 
     orca.panels.handle('clawca.selectSession', async ({ sessionKey }, { signal }) => {
       const targetKey = sessionKey.trim() || 'agent:main:main'
+      activeSessionKey = targetKey
       await orca.settings.set('sessionKey', targetKey)
       await saveMessages(orca, [])
       return await syncCloudSessionsAndHistory(signal, targetKey)
@@ -572,99 +719,115 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.clearChat', async () => {
       await saveMessages(orca, [])
-      const snapshot = await buildSnapshot(orca)
+      const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
     })
 
-    orca.panels.handle('clawca.sendMessage', async ({ text }, { signal }) => {
-      const cleanText = text.trim()
-      if (!cleanText) {
-        return await buildSnapshot(orca)
-      }
+    orca.panels.handle(
+      'clawca.sendMessage',
+      async ({ text, attachments }: { text: string; attachments?: ChatAttachmentInput[] }, { signal }) => {
+        const cleanText = text.trim()
+        const attachmentList = Array.isArray(attachments) ? attachments : []
+        if (!cleanText && attachmentList.length === 0) {
+          return await buildSnapshot()
+        }
 
-      const { view, prevConnection, options } = await buildClientOptions(signal)
-      const existing = await readMessages(orca)
-      const sessions = await readSessions(orca)
-      const userMessage: ChatMessage = {
-        id: makeMessageId('user'),
-        role: 'user',
-        content: cleanText,
-        createdAt: Date.now()
-      }
-      const withUser = await saveMessages(orca, [...existing, userMessage])
-      broadcastSnapshot(orca, {
-        config: view,
-        connection: prevConnection,
-        messages: withUser,
-        sessions
-      })
-
-      const replyId = makeMessageId('assistant')
-
-      try {
-        const result = await sendOpenClawChat(
-          options,
-          withUser,
-          cleanText,
-          (partialText) => {
-            orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
-          }
-        )
-
-        await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
-
-        const assistantMessage: ChatMessage = {
-          id: replyId,
-          role: 'assistant',
-          content: result.text,
+        const { view, prevConnection, options } = await buildClientOptions(signal)
+        const existing = await readMessages(orca)
+        const sessions = await readSessions(orca)
+        const attachmentMeta = toAttachmentMeta(attachmentList)
+        const userMessage: ChatMessage = {
+          id: makeMessageId('user'),
+          role: 'user',
+          content: cleanText,
           createdAt: Date.now(),
-          protocol: result.protocol
+          ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {})
         }
-        const updatedMessages = await saveMessages(orca, [...withUser, assistantMessage])
-        const nextConnection: ConnectionState = {
-          status: 'connected',
-          activeProtocol: result.protocol,
-          latencyMs: result.latencyMs,
-          detail:
-            result.protocol === 'gateway-ws'
-              ? `Gateway WebSocket 在线（${result.latencyMs}ms）`
-              : `OpenAI HTTP 在线（${result.latencyMs}ms）`,
-          checkedAt: Date.now()
-        }
-        await saveConnection(orca, nextConnection)
-        const snapshot = await buildSnapshot(orca)
-        broadcastSnapshot(orca, snapshot)
-        return snapshot
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err)
-        const isConfig = err instanceof OpenClawError && err.code === 'config'
-        const errorMessage: ChatMessage = {
-          id: replyId,
-          role: 'assistant',
-          content: detail,
-          createdAt: Date.now(),
-          error: true
-        }
-        const updatedMessages = await saveMessages(orca, [...withUser, errorMessage])
-        const nextConnection: ConnectionState = {
-          status: isConfig ? 'unconfigured' : 'error',
-          activeProtocol: (prevConnection.activeProtocol ?? null) as ActiveProtocol,
-          latencyMs: null,
-          detail,
-          checkedAt: Date.now()
-        }
-        await saveConnection(orca, nextConnection)
-        const snapshot: ClawcaSnapshot = {
+        const withUser = await saveMessages(orca, [...existing, userMessage])
+        broadcastSnapshot(orca, {
           config: view,
-          connection: nextConnection,
-          messages: updatedMessages,
+          connection: prevConnection,
+          messages: withUser,
           sessions
+        })
+
+        const replyId = makeMessageId('assistant')
+        localSendInFlight = true
+        let trackedRunId: string | null = null
+
+        try {
+          const result = await sendOpenClawChat(options, withUser, cleanText, attachmentList, {
+            onRunId: (runId) => {
+              trackedRunId = runId
+              activeLocalRunIds.add(runId)
+            },
+            onDelta: (partialText) => {
+              orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
+            }
+          })
+
+          await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+
+          const assistantMessage: ChatMessage = {
+            id: replyId,
+            role: 'assistant',
+            content: result.text,
+            createdAt: Date.now(),
+            protocol: result.protocol
+          }
+          const updatedMessages = await saveMessages(orca, [...withUser, assistantMessage])
+          const nextConnection: ConnectionState = {
+            status: 'connected',
+            activeProtocol: result.protocol,
+            liveConnected: result.protocol === 'gateway-ws' && gateway.isConnected(),
+            latencyMs: result.latencyMs,
+            detail:
+              result.protocol === 'gateway-ws'
+                ? `Gateway 长连接在线（${result.latencyMs}ms）`
+                : `OpenAI HTTP 在线（${result.latencyMs}ms）`,
+            checkedAt: Date.now()
+          }
+          await saveConnection(orca, nextConnection)
+          const snapshot = await buildSnapshot()
+          broadcastSnapshot(orca, snapshot)
+          return snapshot
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err)
+          const isConfig = err instanceof OpenClawError && err.code === 'config'
+          const errorMessage: ChatMessage = {
+            id: replyId,
+            role: 'assistant',
+            content: detail,
+            createdAt: Date.now(),
+            error: true
+          }
+          const updatedMessages = await saveMessages(orca, [...withUser, errorMessage])
+          const nextConnection: ConnectionState = {
+            status: isConfig ? 'unconfigured' : 'error',
+            activeProtocol: (prevConnection.activeProtocol ?? null) as ActiveProtocol,
+            liveConnected: gateway.isConnected(),
+            latencyMs: null,
+            detail,
+            checkedAt: Date.now()
+          }
+          await saveConnection(orca, nextConnection)
+          const snapshot: ClawcaSnapshot = {
+            config: view,
+            connection: nextConnection,
+            messages: updatedMessages,
+            sessions
+          }
+          broadcastSnapshot(orca, snapshot)
+          return snapshot
+        } finally {
+          localSendInFlight = false
+          if (trackedRunId) {
+            setTimeout(() => activeLocalRunIds.delete(trackedRunId!), 5000)
+          }
         }
-        broadcastSnapshot(orca, snapshot)
-        return snapshot
       }
-    })
+    )
 
     orca.commands.register('clawca.ping', async () => {
       const state = await runConnectionCheck()
@@ -672,13 +835,16 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     })
 
     orca.settings.onDidChange(() => {
-      void buildSnapshot(orca).then((snapshot) => {
+      void buildSnapshot().then((snapshot) => {
         void syncStatusBar(orca, snapshot.connection)
         broadcastSnapshot(orca, snapshot)
       })
     })
 
-    void buildSnapshot(orca).then((snapshot) => syncStatusBar(orca, snapshot.connection))
+    void buildSnapshot().then((snapshot) => {
+      void syncStatusBar(orca, snapshot.connection)
+      void warmPersistentConnection()
+    })
   }
 }
 

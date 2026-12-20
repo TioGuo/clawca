@@ -27,9 +27,27 @@ export interface ClawcaConfigPatch {
 export interface ConnectionState {
   status: 'unconfigured' | 'idle' | 'connected' | 'error'
   activeProtocol: ActiveProtocol
+  liveConnected?: boolean
   latencyMs: number | null
   detail: string
   checkedAt: number | null
+}
+
+export interface ChatAttachmentInput {
+  fileName: string
+  mimeType: string
+  contentBase64: string
+  sizeBytes: number
+  origin: 'paste' | 'file'
+  width?: number
+  height?: number
+}
+
+export interface ChatAttachmentMeta {
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  isImage: boolean
 }
 
 export interface ChatMessage {
@@ -38,6 +56,7 @@ export interface ChatMessage {
   content: string
   createdAt: number
   protocol?: Exclude<ActiveProtocol, null>
+  attachments?: ChatAttachmentMeta[]
   error?: boolean
 }
 
@@ -65,13 +84,16 @@ declare module 'orca' {
     'clawca.listSessions': { output: ClawcaSnapshot }
     'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
     'clawca.syncHistory': { output: ClawcaSnapshot }
-    'clawca.sendMessage': { input: { text: string }; output: ClawcaSnapshot }
+    'clawca.sendMessage': {
+      input: { text: string; attachments?: ChatAttachmentInput[] }
+      output: ClawcaSnapshot
+    }
     'clawca.abortChat': { output: { ok: boolean } }
     'clawca.clearChat': { output: ClawcaSnapshot }
   }
 
   interface PluginPanelEvents {
     'clawca.stateChanged': ClawcaSnapshot
-    'clawca.stream': { messageId: string; text: string }
+    'clawca.stream': { messageId: string; text: string; external?: boolean }
   }
 }

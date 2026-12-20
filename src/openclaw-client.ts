@@ -1,4 +1,15 @@
-import type { ChatMessage, OpenClawProtocol, OpenClawSessionSummary } from './protocol'
+import {
+  type GatewayConnectionConfig,
+  type GatewayFrame,
+  type PersistentGatewayClient
+} from './gateway-session'
+import type {
+  ChatAttachmentInput,
+  ChatAttachmentMeta,
+  ChatMessage,
+  OpenClawProtocol,
+  OpenClawSessionSummary
+} from './protocol'
 import {
   buildDeviceAuthPayload,
   signDeviceAuthPayload,
@@ -20,6 +31,7 @@ export interface OpenClawClientOptions {
   signal?: AbortSignal
   fetchImpl?: typeof fetch
   WebSocketImpl?: typeof WebSocket
+  persistentClient?: PersistentGatewayClient
 }
 
 export interface PingResult {
@@ -50,6 +62,11 @@ export interface ChatHistoryLoadResult {
   sessionKey: string
   issuedDeviceToken?: string
   issuedScopes?: string[]
+}
+
+export interface SendChatCallbacks {
+  onDelta?: (partialText: string) => void
+  onRunId?: (runId: string) => void
 }
 
 export class OpenClawError extends Error {
@@ -89,12 +106,13 @@ export function deriveWsUrl(rawUrl: string): string {
   const url = normalizeBaseUrl(rawUrl)
   if (url.protocol === 'http:') url.protocol = 'ws:'
   if (url.protocol === 'https:') url.protocol = 'wss:'
-  url.pathname = url.pathname
-    .replace(/\/v1\/chat\/completions\/?$/i, '')
-    .replace(/\/v1\/responses\/?$/i, '')
-    .replace(/\/v1\/models\/?$/i, '')
-    .replace(/\/health\/?$/i, '')
-    .replace(/\/+$/, '') || '/'
+  url.pathname =
+    url.pathname
+      .replace(/\/v1\/chat\/completions\/?$/i, '')
+      .replace(/\/v1\/responses\/?$/i, '')
+      .replace(/\/v1\/models\/?$/i, '')
+      .replace(/\/health\/?$/i, '')
+      .replace(/\/+$/, '') || '/'
   return url.toString()
 }
 
@@ -138,6 +156,36 @@ export function deriveHttpEndpoints(rawUrl: string): {
   }
 }
 
+export function stripDataUrlPrefix(content: string): string {
+  const trimmed = content.trim()
+  const match = /^data:[^;,]*(?:;[^,]*)?;base64,/i.exec(trimmed)
+  return match ? trimmed.slice(match[0].length) : trimmed
+}
+
+export function toAttachmentMeta(attachments: readonly ChatAttachmentInput[] | undefined): ChatAttachmentMeta[] {
+  if (!attachments || attachments.length === 0) return []
+  return attachments.map((item) => ({
+    fileName: item.fileName || 'attachment',
+    mimeType: item.mimeType || 'application/octet-stream',
+    sizeBytes: item.sizeBytes,
+    isImage: item.mimeType.startsWith('image/')
+  }))
+}
+
+export function formatRpcAttachments(attachments: readonly ChatAttachmentInput[] | undefined) {
+  if (!attachments || attachments.length === 0) return undefined
+  return attachments.map((item) => ({
+    type: item.mimeType.startsWith('image/') ? 'image' : 'file',
+    mimeType: item.mimeType || 'application/octet-stream',
+    fileName: item.fileName || (item.mimeType.startsWith('image/') ? 'image.png' : 'file'),
+    origin: item.origin,
+    content: stripDataUrlPrefix(item.contentBase64),
+    sizeBytes: item.sizeBytes,
+    ...(typeof item.width === 'number' && item.width > 0 ? { width: item.width } : {}),
+    ...(typeof item.height === 'number' && item.height > 0 ? { height: item.height } : {})
+  }))
+}
+
 export function extractTextFromContent(content: unknown): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -147,7 +195,12 @@ export function extractTextFromContent(content: unknown): string {
         if (part && typeof part === 'object') {
           const record = part as Record<string, unknown>
           const type = typeof record.type === 'string' ? record.type : ''
-          if (type === 'thinking' || type === 'tool_use' || type === 'tool_result' || type === 'toolCall') {
+          if (
+            type === 'thinking' ||
+            type === 'tool_use' ||
+            type === 'tool_result' ||
+            type === 'toolCall'
+          ) {
             return ''
           }
           if (typeof record.text === 'string') return record.text
@@ -217,16 +270,19 @@ function formatErrorMessage(err: unknown): string {
   return String(err)
 }
 
-interface GatewayFrame {
-  type?: string
-  id?: string
-  ok?: boolean
-  event?: string
-  payload?: Record<string, unknown>
-  error?: { message?: string; code?: string | number } | string
+export function buildGatewayConfig(options: OpenClawClientOptions): GatewayConnectionConfig {
+  return {
+    wsUrl: deriveWsUrl(options.serverUrl),
+    token: options.token,
+    bootstrapToken: options.bootstrapToken,
+    deviceToken: options.deviceToken,
+    deviceScopes: options.deviceScopes,
+    deviceIdentity: options.deviceIdentity,
+    timeoutMs: options.timeoutMs
+  }
 }
 
-async function runGatewaySession<T>(
+async function runEphemeralGatewaySession<T>(
   options: OpenClawClientOptions,
   onConnected: (
     ws: WebSocket,
@@ -267,7 +323,7 @@ async function runGatewaySession<T>(
           ws.close(1000, 'done')
         }
       } catch {
-        // Ignore close errors during teardown.
+        // Ignore close errors.
       }
     }
 
@@ -378,7 +434,7 @@ async function runGatewaySession<T>(
           client: {
             id: CLAWCA_CLIENT_ID,
             displayName: 'Clawca (Orca)',
-            version: '0.2.0',
+            version: '0.4.0',
             platform: 'node',
             mode: CLAWCA_CLIENT_MODE
           },
@@ -396,7 +452,6 @@ async function runGatewaySession<T>(
     }
 
     ws.addEventListener('open', () => {
-      // OpenClaw Gateway sends `connect.challenge` right after open; fallback after 500ms if not.
       challengeTimer = setTimeout(() => sendConnect('', Date.now()), 500)
     })
 
@@ -467,8 +522,30 @@ async function runGatewaySession<T>(
 }
 
 async function pingGatewayWs(options: OpenClawClientOptions): Promise<PingResult> {
+  if (options.persistentClient && !options.bootstrapToken) {
+    try {
+      const hello = await options.persistentClient.ensureConnected(
+        buildGatewayConfig(options),
+        options.signal
+      )
+      const proto = typeof hello.protocol === 'number' ? `protocol v${hello.protocol}` : 'Gateway WS'
+      const pairedHint = hello.issuedDeviceToken ? '，已配对并保存设备凭据' : ''
+      return {
+        ok: true,
+        protocol: 'gateway-ws',
+        latencyMs: hello.latencyMs,
+        detail: `已建立 OpenClaw 常驻 WebSocket 长连接（${proto}，${hello.latencyMs}ms${pairedHint}）`,
+        ...(hello.issuedDeviceToken ? { issuedDeviceToken: hello.issuedDeviceToken } : {}),
+        ...(hello.issuedScopes ? { issuedScopes: hello.issuedScopes } : {})
+      }
+    } catch (err) {
+      const msg = formatErrorMessage(err)
+      throw new OpenClawError(looksLikeAuthFailure(msg) ? 'auth' : 'network', msg)
+    }
+  }
+
   const startedAt = Date.now()
-  return await runGatewaySession<PingResult>(options, (_ws, helloPayload, { resolve }) => {
+  return await runEphemeralGatewaySession<PingResult>(options, (_ws, helloPayload, { resolve }) => {
     const latencyMs = Date.now() - startedAt
     const issued = extractIssuedAuth(helloPayload)
     const proto =
@@ -486,16 +563,207 @@ async function pingGatewayWs(options: OpenClawClientOptions): Promise<PingResult
   })
 }
 
+async function callGatewayRpc(
+  options: OpenClawClientOptions,
+  method: string,
+  params: Record<string, unknown>
+): Promise<{
+  payload: Record<string, unknown> | undefined
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}> {
+  if (options.persistentClient && !options.bootstrapToken) {
+    try {
+      const { payload, hello } = await options.persistentClient.request(
+        buildGatewayConfig(options),
+        method,
+        params,
+        { timeoutMs: options.timeoutMs, signal: options.signal }
+      )
+      return {
+        payload,
+        ...(hello.issuedDeviceToken ? { issuedDeviceToken: hello.issuedDeviceToken } : {}),
+        ...(hello.issuedScopes ? { issuedScopes: hello.issuedScopes } : {})
+      }
+    } catch (err) {
+      const msg = formatErrorMessage(err)
+      throw new OpenClawError(looksLikeAuthFailure(msg) ? 'auth' : 'server', `${method} 失败：${msg}`)
+    }
+  }
+
+  const reqId = randomId('rpc')
+  return await runEphemeralGatewaySession(
+    options,
+    (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
+      const issued = extractIssuedAuth(helloPayload)
+      setMessageHandler((frame) => {
+        if (frame.type === 'res' && frame.id === reqId) {
+          if (!frame.ok) {
+            const errText =
+              typeof frame.error === 'string'
+                ? frame.error
+                : frame.error?.message || `${method} 调用失败`
+            reject(
+              new OpenClawError(
+                looksLikeAuthFailure(errText) ? 'auth' : 'server',
+                `${method} 失败：${errText}`
+              )
+            )
+            return
+          }
+          resolve({ payload: frame.payload, ...issued })
+        }
+      })
+
+      try {
+        ws.send(JSON.stringify({ type: 'req', id: reqId, method, params }))
+      } catch (err) {
+        reject(new OpenClawError('network', `发送 ${method} 失败：${formatErrorMessage(err)}`))
+      }
+    }
+  )
+}
+
 async function chatGatewayWs(
   options: OpenClawClientOptions,
   text: string,
-  onDelta?: (partialText: string) => void
+  attachments: readonly ChatAttachmentInput[] | undefined,
+  callbacks: SendChatCallbacks = {}
 ): Promise<ChatResult> {
   const startedAt = Date.now()
-  const chatReqId = randomId('chat')
   const idempotencyKey = randomId('idem')
+  const sessionKey = options.sessionKey.trim() || 'agent:main:main'
+  const rpcAttachments = formatRpcAttachments(attachments)
 
-  return await runGatewaySession<ChatResult>(
+  if (options.persistentClient && !options.bootstrapToken) {
+    const client = options.persistentClient
+    const cfg = buildGatewayConfig(options)
+    const hello = await client.ensureConnected(cfg, options.signal)
+
+    return await new Promise<ChatResult>((resolve, reject) => {
+      let settled = false
+      let activeRunId: string | null = null
+      let latestText = ''
+
+      const cleanup = () => {
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
+        unsub()
+      }
+
+      const done = (result: ChatResult) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(result)
+      }
+
+      const fail = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      const onAbort = () => fail(new OpenClawError('timeout', '请求已取消'))
+      if (options.signal?.aborted) {
+        onAbort()
+        return
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+
+      const timer = setTimeout(() => {
+        fail(
+          new OpenClawError(
+            'timeout',
+            `等待 OpenClaw 回复超时（${Math.round(options.timeoutMs / 1000)}s）`
+          )
+        )
+      }, options.timeoutMs)
+
+      const unsub = client.addEventListener((frame) => {
+        if (settled || frame.type !== 'event') return
+        if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
+
+        const payload = frame.payload ?? {}
+        const eventRunId = typeof payload.runId === 'string' ? payload.runId : null
+        const eventSession = typeof payload.sessionKey === 'string' ? payload.sessionKey : null
+        if (activeRunId && eventRunId && eventRunId !== activeRunId) return
+        if (!activeRunId && eventSession && eventSession !== sessionKey) return
+
+        const state = typeof payload.state === 'string' ? payload.state : ''
+        const messageObj =
+          payload.message && typeof payload.message === 'object'
+            ? (payload.message as Record<string, unknown>)
+            : null
+        const messageText = messageObj ? extractTextFromContent(messageObj.content) : ''
+
+        if (messageText) {
+          latestText = messageText
+        } else if (typeof payload.deltaText === 'string' && payload.deltaText.length > 0) {
+          latestText = payload.replace ? payload.deltaText : `${latestText}${payload.deltaText}`
+        } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
+          latestText += payload.delta
+        } else if (typeof payload.text === 'string' && payload.text.length > 0) {
+          latestText = payload.text
+        }
+
+        if (state === 'delta' || frame.event === 'chat.stream') {
+          if (latestText) callbacks.onDelta?.(latestText)
+          return
+        }
+
+        if (state === 'final' || state === 'done') {
+          done({
+            text: latestText.trim() || '（OpenClaw 返回了空回复）',
+            protocol: 'gateway-ws',
+            latencyMs: Date.now() - startedAt,
+            ...(hello.issuedDeviceToken ? { issuedDeviceToken: hello.issuedDeviceToken } : {}),
+            ...(hello.issuedScopes ? { issuedScopes: hello.issuedScopes } : {})
+          })
+          return
+        }
+
+        if (state === 'error' || state === 'aborted') {
+          const errText =
+            typeof payload.errorMessage === 'string'
+              ? payload.errorMessage
+              : typeof payload.error === 'string'
+                ? payload.error
+                : state === 'aborted'
+                  ? '已停止生成'
+                  : `OpenClaw 回复中断（${state}）`
+          fail(new OpenClawError('server', errText))
+        }
+      })
+
+      void client
+        .request(
+          cfg,
+          'chat.send',
+          {
+            sessionKey,
+            message: text,
+            ...(rpcAttachments ? { attachments: rpcAttachments } : {}),
+            idempotencyKey
+          },
+          { timeoutMs: Math.min(options.timeoutMs, 30_000), signal: options.signal }
+        )
+        .then(({ payload }) => {
+          if (payload && typeof payload.runId === 'string') {
+            activeRunId = payload.runId
+            callbacks.onRunId?.(payload.runId)
+          }
+        })
+        .catch((err) => {
+          const msg = formatErrorMessage(err)
+          fail(new OpenClawError(looksLikeAuthFailure(msg) ? 'auth' : 'server', `OpenClaw 拒绝消息：${msg}`))
+        })
+    })
+  }
+
+  const chatReqId = randomId('chat')
+  return await runEphemeralGatewaySession<ChatResult>(
     options,
     (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
       const issued = extractIssuedAuth(helloPayload)
@@ -519,6 +787,7 @@ async function chatGatewayWs(
           }
           if (frame.payload && typeof frame.payload.runId === 'string') {
             activeRunId = frame.payload.runId
+            callbacks.onRunId?.(frame.payload.runId)
           }
           return
         }
@@ -548,7 +817,7 @@ async function chatGatewayWs(
         }
 
         if (state === 'delta' || frame.event === 'chat.stream') {
-          if (latestText) onDelta?.(latestText)
+          if (latestText) callbacks.onDelta?.(latestText)
           return
         }
 
@@ -578,8 +847,9 @@ async function chatGatewayWs(
         id: chatReqId,
         method: 'chat.send',
         params: {
-          sessionKey: options.sessionKey.trim() || 'agent:main:main',
+          sessionKey,
           message: text,
+          ...(rpcAttachments ? { attachments: rpcAttachments } : {}),
           idempotencyKey
         }
       }
@@ -590,45 +860,6 @@ async function chatGatewayWs(
       }
     }
   )
-}
-
-async function callGatewayRpc(
-  options: OpenClawClientOptions,
-  method: string,
-  params: Record<string, unknown>
-): Promise<{
-  payload: Record<string, unknown> | undefined
-  issuedDeviceToken?: string
-  issuedScopes?: string[]
-}> {
-  const reqId = randomId('rpc')
-  return await runGatewaySession(options, (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
-    const issued = extractIssuedAuth(helloPayload)
-    setMessageHandler((frame) => {
-      if (frame.type === 'res' && frame.id === reqId) {
-        if (!frame.ok) {
-          const errText =
-            typeof frame.error === 'string'
-              ? frame.error
-              : frame.error?.message || `${method} 调用失败`
-          reject(
-            new OpenClawError(
-              looksLikeAuthFailure(errText) ? 'auth' : 'server',
-              `${method} 失败：${errText}`
-            )
-          )
-          return
-        }
-        resolve({ payload: frame.payload, ...issued })
-      }
-    })
-
-    try {
-      ws.send(JSON.stringify({ type: 'req', id: reqId, method, params }))
-    } catch (err) {
-      reject(new OpenClawError('network', `发送 ${method} 失败：${formatErrorMessage(err)}`))
-    }
-  })
 }
 
 export async function listOpenClawSessions(
@@ -836,7 +1067,6 @@ async function pingOpenAiHttp(options: OpenClawClientOptions): Promise<PingResul
     throw new OpenClawError('auth', `HTTP 鉴权失败（${res.status}），请检查 Gateway Token 是否正确`)
   }
 
-  // Some OpenClaw builds expose /health and /v1/chat/completions without /v1/models.
   const healthRes = await fetchWithTimeout(
     fetchImpl,
     healthUrl,
@@ -865,27 +1095,63 @@ async function pingOpenAiHttp(options: OpenClawClientOptions): Promise<PingResul
   )
 }
 
+function buildHttpUserContent(
+  text: string,
+  attachments: readonly ChatAttachmentInput[] | undefined
+): string | Array<Record<string, unknown>> {
+  if (!attachments || attachments.length === 0) return text
+
+  const parts: Array<Record<string, unknown>> = []
+  let textBuffer = text
+  for (const item of attachments) {
+    const rawBase64 = stripDataUrlPrefix(item.contentBase64)
+    if (item.mimeType.startsWith('image/')) {
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${item.mimeType};base64,${rawBase64}` }
+      })
+    } else if (/^text\/|json|xml|javascript|typescript|yaml|markdown/i.test(item.mimeType)) {
+      const decoded = Buffer.from(rawBase64, 'base64').toString('utf8').slice(0, 32_000)
+      textBuffer = `${textBuffer ? `${textBuffer}\n\n` : ''}[附件：${item.fileName}]\n\`\`\`\n${decoded}\n\`\`\``
+    } else {
+      textBuffer = `${textBuffer ? `${textBuffer}\n\n` : ''}[附件：${item.fileName} (${item.mimeType})]`
+    }
+  }
+  if (textBuffer.trim()) {
+    parts.unshift({ type: 'text', text: textBuffer.trim() })
+  }
+  if (parts.length === 1 && parts[0]?.type === 'text') {
+    return String(parts[0].text)
+  }
+  return parts
+}
+
 async function chatOpenAiHttp(
   options: OpenClawClientOptions,
   history: readonly ChatMessage[],
-  text: string
+  text: string,
+  attachments?: readonly ChatAttachmentInput[]
 ): Promise<ChatResult> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const { chatUrl } = deriveHttpEndpoints(options.serverUrl)
   const headers = buildAuthHeaders(options.token)
   const startedAt = Date.now()
 
-  const recentMessages = history
+  const recentMessages: Array<{ role: string; content: unknown }> = history
     .filter((m) => !m.error && m.content.trim().length > 0)
     .slice(-24)
     .map((m) => ({ role: m.role, content: m.content }))
 
-  const payloadMessages =
+  const userContent = buildHttpUserContent(text, attachments)
+  if (
     recentMessages.length > 0 &&
     recentMessages[recentMessages.length - 1]?.role === 'user' &&
     recentMessages[recentMessages.length - 1]?.content === text
-      ? recentMessages
-      : [...recentMessages, { role: 'user' as const, content: text }]
+  ) {
+    recentMessages[recentMessages.length - 1] = { role: 'user', content: userContent }
+  } else {
+    recentMessages.push({ role: 'user', content: userContent })
+  }
 
   const res = await fetchWithTimeout(
     fetchImpl,
@@ -895,7 +1161,7 @@ async function chatOpenAiHttp(
       headers,
       body: JSON.stringify({
         model: options.model.trim() || 'openclaw:main',
-        messages: payloadMessages,
+        messages: recentMessages,
         stream: false
       })
     },
@@ -982,39 +1248,44 @@ export async function sendOpenClawChat(
   options: OpenClawClientOptions,
   history: readonly ChatMessage[],
   text: string,
-  onDelta?: (partialText: string) => void
+  attachments?: readonly ChatAttachmentInput[],
+  callbacks: SendChatCallbacks = {}
 ): Promise<ChatResult> {
   normalizeBaseUrl(options.serverUrl)
   const cleanText = text.trim()
-  if (!cleanText) {
-    throw new OpenClawError('config', '消息内容不能为空')
+  const hasAttachments = Boolean(attachments && attachments.length > 0)
+  if (!cleanText && !hasAttachments) {
+    throw new OpenClawError('config', '消息内容或附件不能为空')
   }
 
   if (options.protocol === 'gateway-ws') {
-    return await chatGatewayWs(options, cleanText, onDelta)
+    return await chatGatewayWs(options, cleanText, attachments, callbacks)
   }
   if (options.protocol === 'openai-http') {
-    return await chatOpenAiHttp(options, history, cleanText)
+    return await chatOpenAiHttp(options, history, cleanText, attachments)
   }
 
   const httpFirst =
     options.preferredProtocol === 'openai-http' || isExplicitHttpChatUrl(options.serverUrl)
   if (httpFirst) {
     try {
-      return await chatOpenAiHttp(options, history, cleanText)
+      return await chatOpenAiHttp(options, history, cleanText, attachments)
     } catch (err) {
       if (err instanceof OpenClawError && (err.code === 'auth' || err.code === 'server')) {
         throw err
       }
-      return await chatGatewayWs(options, cleanText, onDelta)
+      return await chatGatewayWs(options, cleanText, attachments, callbacks)
     }
   }
 
   let receivedDelta = false
   try {
-    return await chatGatewayWs(options, cleanText, (partial) => {
-      receivedDelta = true
-      onDelta?.(partial)
+    return await chatGatewayWs(options, cleanText, attachments, {
+      onRunId: callbacks.onRunId,
+      onDelta: (partial) => {
+        receivedDelta = true
+        callbacks.onDelta?.(partial)
+      }
     })
   } catch (err) {
     if (
@@ -1023,6 +1294,6 @@ export async function sendOpenClawChat(
     ) {
       throw err
     }
-    return await chatOpenAiHttp(options, history, cleanText)
+    return await chatOpenAiHttp(options, history, cleanText, attachments)
   }
 }
