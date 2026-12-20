@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   type GatewayFrame,
@@ -241,15 +242,22 @@ async function readConfig(orca: OrcaWorkerApi): Promise<{
   }
 }
 
-async function readMessages(orca: OrcaWorkerApi): Promise<ChatMessage[]> {
-  const stored = await orca.storage.get(MESSAGES_KEY)
+type ChatScope = Pick<ClawcaConfigView, 'serverUrl' | 'sessionKey'>
+
+function scopedKey(key: string, scope: ChatScope): string {
+  const parts = key === SESSIONS_KEY ? [scope.serverUrl] : [scope.serverUrl, scope.sessionKey]
+  return key + '.' + createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
+async function readMessages(orca: OrcaWorkerApi, scope: ChatScope): Promise<ChatMessage[]> {
+  const stored = await orca.storage.get(scopedKey(MESSAGES_KEY, scope))
   if (!Array.isArray(stored)) return []
   return stored.filter(isChatMessage)
 }
 
-async function saveMessages(orca: OrcaWorkerApi, messages: ChatMessage[]): Promise<ChatMessage[]> {
+async function saveMessages(orca: OrcaWorkerApi, scope: ChatScope, messages: ChatMessage[]): Promise<ChatMessage[]> {
   const trimmed = messages.slice(-MAX_STORED_MESSAGES)
-  await orca.storage.set(MESSAGES_KEY, trimmed)
+  await orca.storage.set(scopedKey(MESSAGES_KEY, scope), trimmed)
   return trimmed
 }
 
@@ -259,8 +267,8 @@ function isHistoryMeta(value: unknown): value is HistoryMeta {
   return typeof rec.hasMore === 'boolean'
 }
 
-async function readHistoryMeta(orca: OrcaWorkerApi): Promise<HistoryMeta> {
-  const stored = await orca.storage.get(HISTORY_META_KEY)
+async function readHistoryMeta(orca: OrcaWorkerApi, scope: ChatScope): Promise<HistoryMeta> {
+  const stored = await orca.storage.get(scopedKey(HISTORY_META_KEY, scope))
   if (!isHistoryMeta(stored)) return DEFAULT_HISTORY_META
   return {
     hasMore: stored.hasMore,
@@ -269,23 +277,24 @@ async function readHistoryMeta(orca: OrcaWorkerApi): Promise<HistoryMeta> {
   }
 }
 
-async function saveHistoryMeta(orca: OrcaWorkerApi, meta: HistoryMeta): Promise<HistoryMeta> {
-  await orca.storage.set(HISTORY_META_KEY, meta)
+async function saveHistoryMeta(orca: OrcaWorkerApi, scope: ChatScope, meta: HistoryMeta): Promise<HistoryMeta> {
+  await orca.storage.set(scopedKey(HISTORY_META_KEY, scope), meta)
   return meta
 }
 
-async function readSessions(orca: OrcaWorkerApi): Promise<OpenClawSessionSummary[]> {
-  const stored = await orca.storage.get(SESSIONS_KEY)
+async function readSessions(orca: OrcaWorkerApi, scope: ChatScope): Promise<OpenClawSessionSummary[]> {
+  const stored = await orca.storage.get(scopedKey(SESSIONS_KEY, scope))
   if (!Array.isArray(stored)) return []
   return stored.filter(isSessionSummary)
 }
 
 async function saveSessions(
   orca: OrcaWorkerApi,
+  scope: ChatScope,
   sessions: OpenClawSessionSummary[]
 ): Promise<OpenClawSessionSummary[]> {
   const trimmed = sessions.slice(0, 50)
-  await orca.storage.set(SESSIONS_KEY, trimmed)
+  await orca.storage.set(scopedKey(SESSIONS_KEY, scope), trimmed)
   return trimmed
 }
 
@@ -616,12 +625,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     activeGatewayForDeactivate = gateway
 
     const buildSnapshot = async (): Promise<ClawcaSnapshot> => {
-      const [{ view }, messages, sessions, workspace, history, team] = await Promise.all([
-        readConfig(orca),
-        readMessages(orca),
-        readSessions(orca),
+      const { view } = await readConfig(orca)
+      const [messages, sessions, workspace, history, team] = await Promise.all([
+        readMessages(orca, view),
+        readSessions(orca, view),
         readCurrentWorkspace(orca),
-        readHistoryMeta(orca),
+        readHistoryMeta(orca, view),
         readTeamState(orca)
       ])
       activeSessionKey = view.sessionKey
@@ -686,12 +695,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         await orca.settings.set('sessionKey', activeKey)
       }
 
-      let messages = await readMessages(orca)
+      const scope = { ...view, sessionKey: activeKey }
 
       try {
         const listed = await listOpenClawSessions(options, 30)
         await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
-        await saveSessions(orca, listed.sessions)
+        await saveSessions(orca, view, listed.sessions)
       } catch {
         // Some gateway setups restrict sessions.list; still attempt chat.history.
       }
@@ -699,8 +708,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       try {
         const history = await loadOpenClawHistory(options, activeKey, HISTORY_PAGE_SIZE, 0)
         await persistIssuedDeviceAuth(orca, history.issuedDeviceToken, history.issuedScopes)
-        messages = await saveMessages(orca, history.messages)
-        await saveHistoryMeta(orca, {
+        const messages = await saveMessages(orca, scope, history.messages)
+        await saveHistoryMeta(orca, scope, {
           hasMore: history.hasMore,
           nextOffset: history.nextOffset,
           totalMessages: history.totalMessages
@@ -776,7 +785,16 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.saveConfig', async (patch: ClawcaConfigPatch) => {
       gateway.disconnect(true)
+      const previous = await readConfig(orca)
       if (typeof patch.serverUrl === 'string') {
+        if (previous.view.serverUrl !== patch.serverUrl.trim()) {
+          teamEpoch++
+          await Promise.all([
+            orca.secrets.delete(TOKEN_SECRET_KEY),
+            orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
+            orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
+          ])
+        }
         await orca.settings.set('serverUrl', patch.serverUrl.trim())
       }
       if (patch.protocol) {
@@ -822,10 +840,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const snapshot: ClawcaSnapshot = {
           config: view,
           connection: failed,
-          messages: await readMessages(orca),
-          sessions: await readSessions(orca),
+          messages: await readMessages(orca, view),
+          sessions: await readSessions(orca, view),
           workspace: await readCurrentWorkspace(orca),
-          history: await readHistoryMeta(orca),
+          history: await readHistoryMeta(orca, view),
           team: await readTeamState(orca)
         }
         broadcastSnapshot(orca, snapshot)
@@ -852,6 +870,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             WebSocketImpl: deps.WebSocketImpl
           })
 
+          teamEpoch++
+          await orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY)
+          await orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
           await orca.settings.set('serverUrl', candidateUrl)
           await orca.settings.set('protocol', 'gateway-ws')
           await orca.secrets.delete(TOKEN_SECRET_KEY)
@@ -877,8 +898,6 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
       }
 
-      await orca.settings.set('serverUrl', decoded.url)
-      await orca.settings.set('protocol', 'gateway-ws')
       const detail = lastError instanceof Error ? lastError.message : String(lastError ?? '配对失败')
       const failed: ConnectionState = {
         status: 'error',
@@ -896,13 +915,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.clearToken', async () => {
       gateway.disconnect(true)
+      const { view } = await readConfig(orca)
       await Promise.all([
         orca.secrets.delete(TOKEN_SECRET_KEY),
         orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
         orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY),
-        orca.storage.delete(SESSIONS_KEY)
+        orca.storage.delete(scopedKey(SESSIONS_KEY, view))
       ])
-      const { view } = await readConfig(orca)
       await saveConnection(orca, defaultConnection(view.serverUrl))
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
@@ -920,7 +939,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
       const listed = await listOpenClawSessions(options, 30)
       await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
-      await saveSessions(orca, listed.sessions)
+      await saveSessions(orca, view, listed.sessions)
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -930,7 +949,6 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const targetKey = sessionKey.trim() || 'agent:main:main'
       activeSessionKey = targetKey
       await orca.settings.set('sessionKey', targetKey)
-      await Promise.all([saveMessages(orca, []), saveHistoryMeta(orca, DEFAULT_HISTORY_META)])
       return await syncCloudSessionsAndHistory(signal, targetKey)
     })
 
@@ -940,17 +958,17 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.loadMoreHistory', async (_input, { signal }) => {
       const { view, options } = await buildClientOptions(signal, 25_000)
-      const meta = await readHistoryMeta(orca)
+      const meta = await readHistoryMeta(orca, view)
       if (!view.serverUrl || view.protocol === 'openai-http' || !meta.hasMore || meta.nextOffset === null) {
         return await buildSnapshot()
       }
-      const existing = await readMessages(orca)
+      const existing = await readMessages(orca, view)
       const page = await loadOpenClawHistory(options, view.sessionKey, HISTORY_PAGE_SIZE, meta.nextOffset)
       await persistIssuedDeviceAuth(orca, page.issuedDeviceToken, page.issuedScopes)
       const seenIds = new Set(existing.map((m) => m.id))
       const older = page.messages.filter((m) => !seenIds.has(m.id))
-      await saveMessages(orca, [...older, ...existing])
-      await saveHistoryMeta(orca, {
+      await saveMessages(orca, view, [...older, ...existing])
+      await saveHistoryMeta(orca, view, {
         hasMore: page.hasMore && page.nextOffset !== null && page.nextOffset > meta.nextOffset,
         nextOffset: page.nextOffset,
         totalMessages: page.totalMessages ?? meta.totalMessages
@@ -968,9 +986,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     ): Promise<void> => {
       const { view, options } = await buildClientOptions(signal)
       if (!view.serverUrl) return
-      const existing = await readMessages(orca)
       const epoch = teamEpoch
       const sessionOptions = { ...options, sessionKey: targetSessionKey || view.sessionKey }
+      const existing = await readMessages(orca, sessionOptions)
       const replyId = makeMessageId('assistant')
 
       const prevFlag = localSendInFlight
@@ -984,12 +1002,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             activeLocalRunIds.add(runId)
           },
           onDelta: (partialText) => {
+            if (sessionOptions.sessionKey !== activeSessionKey) return
             orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
           }
         })
         await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
 
-        const latestMessages = await readMessages(orca)
+        const latestMessages = await readMessages(orca, sessionOptions)
         const assistantMessage: ChatMessage = {
           id: replyId,
           role: 'assistant',
@@ -997,7 +1016,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           createdAt: Date.now(),
           protocol: result.protocol
         }
-        await saveMessages(orca, [...latestMessages, assistantMessage])
+        await saveMessages(orca, sessionOptions, [...latestMessages, assistantMessage])
         broadcastSnapshot(orca, await buildSnapshot())
         if (epoch === teamEpoch) await handleAssistantGodCommands(result.text, sessionOptions.sessionKey, autoDepth)
       } finally {
@@ -1171,7 +1190,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     })
 
     orca.panels.handle('clawca.clearChat', async () => {
-      await Promise.all([saveMessages(orca, []), saveHistoryMeta(orca, DEFAULT_HISTORY_META)])
+      const { view } = await readConfig(orca)
+      await Promise.all([saveMessages(orca, view, []), saveHistoryMeta(orca, view, DEFAULT_HISTORY_META)])
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -1200,10 +1220,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const attachmentList = Array.isArray(attachments) ? attachments : []
         const { view, prevConnection, options } = await buildClientOptions(signal)
         const [existing, sessions, workspace, history, team] = await Promise.all([
-          readMessages(orca),
-          readSessions(orca),
+          readMessages(orca, view),
+          readSessions(orca, view),
           readCurrentWorkspace(orca),
-          readHistoryMeta(orca),
+          readHistoryMeta(orca, view),
           readTeamState(orca)
         ])
 
@@ -1234,7 +1254,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           ...(attachWorkspace && workspace ? { workspaceContext: toWorkspaceMeta(workspace) } : {}),
           ...(terminalTail ? { terminalOutput: toTerminalMeta(terminalTail) } : {})
         }
-        const withUser = await saveMessages(orca, [...existing, userMessage])
+        const withUser = await saveMessages(orca, view, [...existing, userMessage])
         broadcastSnapshot(orca, {
           config: view,
           connection: prevConnection,
@@ -1256,6 +1276,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               activeLocalRunIds.add(runId)
             },
             onDelta: (partialText) => {
+              if (view.sessionKey !== activeSessionKey) return
               orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
             }
           })
@@ -1269,7 +1290,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             createdAt: Date.now(),
             protocol: result.protocol
           }
-          await saveMessages(orca, [...withUser, assistantMessage])
+          await saveMessages(orca, view, [...await readMessages(orca, view), assistantMessage])
           const nextConnection: ConnectionState = {
             status: 'connected',
             activeProtocol: result.protocol,
@@ -1297,7 +1318,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             createdAt: Date.now(),
             error: true
           }
-          const updatedMessages = await saveMessages(orca, [...withUser, errorMessage])
+          await saveMessages(orca, view, [...withUser, errorMessage])
           const nextConnection: ConnectionState = {
             status: isConfig ? 'unconfigured' : 'error',
             activeProtocol: (prevConnection.activeProtocol ?? null) as ActiveProtocol,
@@ -1307,15 +1328,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             checkedAt: Date.now()
           }
           await saveConnection(orca, nextConnection)
-          const snapshot: ClawcaSnapshot = {
-            config: view,
-            connection: nextConnection,
-            messages: updatedMessages,
-            sessions,
-            workspace,
-            history,
-            team
-          }
+          const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return snapshot
         } finally {

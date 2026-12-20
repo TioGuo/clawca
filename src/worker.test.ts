@@ -856,3 +856,26 @@ test('emergency stop invalidates outstanding approvals and skips subsequent repo
   assert.equal(calls, 1)
   await worker.deactivate()
 })
+
+test('HTTP history survives switching and never crosses sessions or servers', async () => {
+  const sent: string[] = []
+  const worker = await mountWorker({ default: createWorkerActivator({ fetchImpl: async (_, init) => {
+    sent.push(String(init?.body))
+    return Response.json({ choices: [{ message: { content: 'received' } }] })
+  } }), deactivate }, { host: mockHost() })
+  const a = 'https://one.test'
+  await worker.request('clawca.saveConfig', { serverUrl: a, protocol: 'openai-http', token: 'fixture' })
+  await worker.request('clawca.sendMessage', { text: 'only-main' })
+  const other = await worker.request('clawca.selectSession', { sessionKey: 'other' })
+  assert.deepEqual(other.messages, [])
+  await worker.request('clawca.sendMessage', { text: 'only-other' })
+  assert.ok(!sent[1].includes('only-main'))
+  const back = await worker.request('clawca.selectSession', { sessionKey: 'agent:main:main' })
+  assert.equal(back.messages[0].content, 'only-main')
+  const changed = await worker.request('clawca.saveConfig', { serverUrl: 'https://two.test' })
+  assert.deepEqual(changed.messages, [])
+  assert.equal(changed.config.hasToken, false)
+  const restored = await worker.request('clawca.saveConfig', { serverUrl: a })
+  assert.equal(restored.messages[0].content, 'only-main')
+  await worker.deactivate()
+})
