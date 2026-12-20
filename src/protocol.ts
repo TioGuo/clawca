@@ -188,6 +188,10 @@ declare module 'orca' {
       output: ClawcaSnapshot
     }
     'clawca.abortChat': { output: { ok: boolean } }
+    'clawca.draft': {
+      input: { serverUrl: string; sessionKey: string; text?: string }
+      output: { text: string }
+    }
     'clawca.clearChat': { output: ClawcaSnapshot }
   }
 

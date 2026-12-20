@@ -952,3 +952,21 @@ test('failed HTTP turns and error details stay out of retry context', async () =
   assert.deepEqual(JSON.parse(bodies[1]).messages, [{ role: 'user', content: 'edited' }])
   await worker.deactivate()
 })
+
+test('encrypted text drafts survive worker reload and clear only the requested conversation', async () => {
+  const host = mockHost()
+  const mount = () => mountWorker({ default: createWorkerActivator(), deactivate }, { host })
+  let worker = await mount()
+  const a = { serverUrl: 'https://one.test', sessionKey: 'main' }
+  const b = { ...a, sessionKey: 'other' }
+  await worker.request('clawca.draft', { ...a, text: '第一条' })
+  await worker.request('clawca.draft', { ...b, text: '第二条' })
+  await worker.deactivate()
+  worker = await mount()
+  assert.equal((await worker.request('clawca.draft', a)).text, '第一条')
+  assert.equal((await worker.request('clawca.draft', { ...a, serverUrl: 'https://two.test' })).text, '')
+  await worker.request('clawca.draft', { ...a, text: '' })
+  assert.equal((await worker.request('clawca.draft', a)).text, '')
+  assert.equal((await worker.request('clawca.draft', b)).text, '第二条')
+  await worker.deactivate()
+})

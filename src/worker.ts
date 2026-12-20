@@ -1229,6 +1229,20 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
     })
 
+    // Order reads after previous saves even when a user rapidly switches back.
+    let draftQueue = Promise.resolve()
+    orca.panels.handle('clawca.draft', (input) => {
+      const result = draftQueue.then(async () => {
+        const key = scopedKey('chat.draft', input)
+        if (input.text === undefined) return { text: (await orca.secrets.get(key)) || '' }
+        if (input.text) await orca.secrets.set(key, input.text)
+        else await orca.secrets.delete(key)
+        return { text: input.text }
+      })
+      draftQueue = result.then(() => {}, () => {})
+      return result
+    })
+
     orca.panels.handle('clawca.clearChat', async () => {
       const { view } = await readConfig(orca)
       await Promise.all([saveMessages(orca, view, []), saveHistoryMeta(orca, view, DEFAULT_HISTORY_META)])
