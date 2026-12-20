@@ -17,6 +17,7 @@ export type ManagedAgentRecord = {
   state: ManagedAgentState
   subscribed: boolean
   watchStates: AgentWatchState[]
+  serverUrl: string
   sessionKey: string
   createdAt: number
   updatedAt: number
@@ -28,6 +29,7 @@ export type PendingGodAction = {
   action: string
   summary: string
   commandJson: string
+  serverUrl: string
   sessionKey: string
   createdAt: number
 }

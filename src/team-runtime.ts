@@ -41,6 +41,7 @@ function isManagedAgent(value: unknown): value is ManagedAgentRecord {
   if (!value || typeof value !== 'object') return false
   const rec = value as Record<string, unknown>
   return (
+    typeof rec.serverUrl === 'string' &&
     typeof rec.terminalId === 'string' &&
     typeof rec.agent === 'string' &&
     typeof rec.subscribed === 'boolean' &&
@@ -52,6 +53,7 @@ function isPendingAction(value: unknown): value is PendingGodAction {
   if (!value || typeof value !== 'object') return false
   const rec = value as Record<string, unknown>
   return (
+    typeof rec.serverUrl === 'string' &&
     typeof rec.id === 'string' &&
     typeof rec.action === 'string' &&
     typeof rec.summary === 'string' &&
@@ -89,16 +91,24 @@ export async function savePendingActions(
   return trimmed
 }
 
+function currentServer(settings: { serverUrl?: unknown }): string {
+  return String(settings.serverUrl || '').trim()
+}
+
 export async function readTeamState(orca: OrcaWorkerApi): Promise<TeamState> {
   const [settings, agents, pendingActions] = await Promise.all([
     orca.settings.get(),
     readManagedAgents(orca),
     readPendingActions(orca)
   ])
+  const serverUrl = currentServer(settings)
+  const sessionKey = String(settings.sessionKey || '').trim() || 'agent:main:main'
+  const owned = (item: ManagedAgentRecord | PendingGodAction) =>
+    item.serverUrl === serverUrl && item.sessionKey === sessionKey
   return {
     godMode: asGodMode(settings.godMode),
-    agents,
-    pendingActions
+    agents: agents.filter(owned),
+    pendingActions: pendingActions.filter(owned)
   }
 }
 
@@ -109,11 +119,13 @@ export async function queuePendingGodCommands(
 ): Promise<PendingGodAction[]> {
   const existing = await readPendingActions(orca)
   const now = Date.now()
+  const serverUrl = currentServer(await orca.settings.get())
   const added: PendingGodAction[] = commands.map((cmd) => ({
     id: makeId('act'),
     action: cmd.action,
     summary: describeGodCommand(cmd),
     commandJson: JSON.stringify(cmd),
+    serverUrl,
     sessionKey,
     createdAt: now
   }))
@@ -190,6 +202,15 @@ export async function executeGodCommand(
   cmd: GodCommand,
   sessionKey: string
 ): Promise<Record<string, unknown>> {
+  const serverUrl = currentServer(await orca.settings.get())
+  const owned = (item: ManagedAgentRecord) =>
+    item.serverUrl === serverUrl && item.sessionKey === sessionKey
+  if ('terminalId' in cmd) {
+    const managed = await readManagedAgents(orca)
+    if (!managed.some(item => owned(item) && item.terminalId === cmd.terminalId && item.state !== 'closed')) {
+      throw new Error('只能操作本会话创建且尚未关闭的智能体')
+    }
+  }
   switch (cmd.action) {
     case 'list_projects': {
       const projects = orca.host.has('project.list')
@@ -220,7 +241,8 @@ export async function executeGodCommand(
     }
 
     case 'list_agents': {
-      const managed = await readManagedAgents(orca)
+      const managed = (await readManagedAgents(orca)).filter(item =>
+        owned(item) && (!cmd.workspaceId || item.workspaceId === cmd.workspaceId))
       const live = orca.host.has('agents.list')
         ? ((await orca.host.call('agents.list', cmd.workspaceId ? { workspaceId: cmd.workspaceId } : {}))
             ?.agents ?? [])
@@ -244,21 +266,6 @@ export async function executeGodCommand(
           promptPreview: rec.promptPreview
         }
       })
-      const knownIds = new Set(managed.map((m) => m.terminalId))
-      for (const a of live) {
-        if (!a.terminalId || knownIds.has(a.terminalId)) continue
-        merged.push({
-          terminalId: a.terminalId,
-          agent: a.agent || 'unknown',
-          projectName: null,
-          workspaceName: a.title || null,
-          workspaceId: cmd.workspaceId ?? null,
-          state: a.state,
-          subscribed: false,
-          watchStates: DEFAULT_WATCH_STATES,
-          promptPreview: a.task?.title || ''
-        })
-      }
       return { ok: true, action: 'list_agents', agents: merged }
     }
 
@@ -346,6 +353,7 @@ export async function executeGodCommand(
         state: 'working',
         subscribed,
         watchStates,
+        serverUrl,
         sessionKey,
         createdAt: now,
         updatedAt: now,
@@ -389,33 +397,11 @@ export async function executeGodCommand(
     case 'subscribe_agent': {
       const watchStates: AgentWatchState[] = cmd.watchStates ?? [...DEFAULT_WATCH_STATES]
       const existing = await readManagedAgents(orca)
-      const found = existing.find((item) => item.terminalId === cmd.terminalId)
-      const now = Date.now()
-      const next = found
-        ? existing.map((item) =>
-            item.terminalId === cmd.terminalId
-              ? { ...item, subscribed: true, watchStates, sessionKey, updatedAt: now }
-              : item
-          )
-        : [
-            ...existing,
-            {
-              terminalId: cmd.terminalId,
-              workspaceId: null,
-              projectId: null,
-              projectName: null,
-              workspaceName: null,
-              agent: 'agent',
-              promptPreview: '',
-              state: 'working' as const,
-              subscribed: true,
-              watchStates,
-              sessionKey,
-              createdAt: now,
-              updatedAt: now,
-              lastReportedStateAt: null
-            }
-          ]
+      const next = existing.map((item) =>
+        item.terminalId === cmd.terminalId
+          ? { ...item, subscribed: true, watchStates, updatedAt: Date.now() }
+          : item
+      )
       await saveManagedAgents(orca, next)
       return {
         ok: true,

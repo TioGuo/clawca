@@ -1070,7 +1070,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       async ({ actionId }: { actionId: string }, { signal }) => {
         const pending = await readPendingActions(orca)
         const target = pending.find((item) => item.id === actionId)
-        if (!target) {
+        const current = await readTeamState(orca)
+        if (!target || !current.pendingActions.some(item => item.id === actionId)) {
           return await buildSnapshot()
         }
         await savePendingActions(
@@ -1327,7 +1328,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       void (async () => {
         const agents = await readManagedAgents(orca)
         const target = agents.find((item) => item.terminalId === event.terminalId)
-        if (!target || target.state === 'closed') return
+        if (!target || target.state === 'closed' || event.workspaceId !== target.workspaceId) return
+        const { view } = await readConfig(orca)
+        if (target.serverUrl !== view.serverUrl) return
 
         const nextState = event.state
         const shouldNotify =

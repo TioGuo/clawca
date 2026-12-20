@@ -817,5 +817,11 @@ test('explicit spawn targets must be exact and unambiguous', async () => {
   assert.equal(launches, 0)
   await spawn({ projectId: 'p', workspaceId: 'w1' })
   assert.equal(launches, 1)
+  for (const action of ['subscribe_agent', 'read_agent', 'close_agent', 'unsubscribe_agent'] as const) {
+    await assert.rejects(executeGodCommand(api, { action, terminalId: 'foreign' }, 'main'), /本会话/)
+    await assert.rejects(executeGodCommand(api, { action, terminalId: 't' }, 'other'), /本会话/)
+  }
+  const list = await executeGodCommand(api, { action: 'list_agents' }, 'other')
+  assert.deepEqual(list.agents, [])
   await worker.deactivate()
 })
