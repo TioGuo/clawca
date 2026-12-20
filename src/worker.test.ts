@@ -632,3 +632,159 @@ test('reads terminal tail with ANSI stripped and paginates older cloud history',
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('OpenClaw God mode spawns/closes agents in projects, stays silent by default, and reports only when subscribed', async () => {
+  const sentToOpenClaw: string[] = []
+  const launchedCalls: unknown[] = []
+  const closedTerminals: string[] = []
+  let openClawTurn = 0
+
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'chat.send') {
+      openClawTurn += 1
+      const p = frame.params as { message: string }
+      sentToOpenClaw.push(p.message)
+      const runId = `god-run-${openClawTurn}`
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId } })
+
+      let reply = '收到，继续待命。'
+      if (openClawTurn === 1) {
+        // Turn 1: OpenClaw spawns an agent in project Clawca (default silent: subscribe omitted -> false)
+        reply =
+          '好的，我在 Clawca 项目里启动一个 codex 智能体：\n```clawca\n{"action":"spawn_agent","projectName":"Clawca","agent":"codex","prompt":"跑一遍测试"}\n```'
+      } else if (openClawTurn === 2) {
+        // Turn 2: After receiving spawn result, OpenClaw acknowledges without extra command
+        reply = '已启动 term_silent_1（默认静默，不会自动回报）。'
+      } else if (openClawTurn === 3) {
+        // Turn 3: User asks OpenClaw to subscribe and later close
+        reply =
+          '好的，我订阅 term_silent_1 的完成消息：\n```clawca\n{"action":"subscribe_agent","terminalId":"term_silent_1"}\n```'
+      } else if (openClawTurn === 4) {
+        reply = '订阅已生效。'
+      } else if (openClawTurn === 5) {
+        // Turn 5: Triggered automatically by subscribed agent completion -> OpenClaw closes it!
+        reply =
+          '任务完成，关闭该智能体：\n```clawca\n{"action":"close_agent","terminalId":"term_silent_1"}\n```'
+      } else {
+        reply = '已关闭 term_silent_1。'
+      }
+
+      emit({
+        type: 'event',
+        event: 'chat',
+        payload: {
+          runId,
+          sessionKey: 'agent:main:main',
+          state: 'final',
+          message: { content: reply }
+        }
+      })
+    }
+  })
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://cloud.openclaw.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main',
+      godMode: 'auto'
+    },
+    secrets: { 'openclaw.token': 'tok-god' },
+    results: {
+      'project.list': () => ({
+        projects: [{ id: 'proj-clawca', name: 'Clawca', kind: 'git', hostId: 'local', path: 'C:\\Clawca' }],
+        truncated: false
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          {
+            id: 'ws-clawca-main',
+            kind: 'worktree',
+            name: 'main',
+            project: 'Clawca',
+            projectId: 'proj-clawca',
+            path: 'C:\\Clawca',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      }),
+      'workspace.readContext': () => ({
+        workspaceId: 'ws-clawca-main',
+        branch: 'main',
+        displayName: 'Clawca',
+        terminals: []
+      }),
+      'agent.launch': (params: unknown) => {
+        launchedCalls.push(params)
+        return { terminalId: 'term_silent_1' }
+      },
+      'terminal.read': () => ({
+        lines: ['PASS 4/4 tests'],
+        truncated: false
+      }),
+      'terminal.close': (params: { terminalId: string }) => {
+        closedTerminals.push(params.terminalId)
+        return { closed: true }
+      }
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  // 1. OpenClaw spawns an agent (default NOT subscribed!)
+  const afterSpawn = await worker.request('clawca.sendMessage', {
+    text: '在 Clawca 里开个 codex 跑测试'
+  })
+  assert.equal(launchedCalls.length, 1)
+  assert.equal(afterSpawn.team.agents.length, 1)
+  assert.equal(afterSpawn.team.agents[0]?.terminalId, 'term_silent_1')
+  assert.equal(afterSpawn.team.agents[0]?.subscribed, false)
+  const countAfterSpawn = sentToOpenClaw.length
+  assert.equal(countAfterSpawn, 2) // user prompt + execution feedback
+
+  // 2. Agent finishes while UNSUBSCRIBED -> MUST NOT send any message to OpenClaw!
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-clawca-main',
+    paneKey: 'pane-1',
+    terminalId: 'term_silent_1',
+    state: 'done',
+    receivedAt: 1000
+  })
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(sentToOpenClaw.length, countAfterSpawn)
+  const stateSilent = await worker.request('clawca.state')
+  assert.equal(stateSilent.team.agents[0]?.state, 'done')
+
+  // 3. OpenClaw explicitly subscribes to term_silent_1
+  const afterSub = await worker.request('clawca.sendMessage', {
+    text: '订阅一下 term_silent_1'
+  })
+  assert.equal(afterSub.team.agents[0]?.subscribed, true)
+
+  // 4. Now agent finishes while SUBSCRIBED -> pushes report to OpenClaw -> OpenClaw closes it!
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-clawca-main',
+    paneKey: 'pane-1',
+    terminalId: 'term_silent_1',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await new Promise((r) => setTimeout(r, 60))
+
+  assert.ok(sentToOpenClaw.some((msg) => msg.includes('[Clawca 订阅智能体消息]') && msg.includes('PASS 4/4 tests')))
+  assert.deepEqual(closedTerminals, ['term_silent_1'])
+  const finalState = await worker.request('clawca.state')
+  assert.equal(finalState.team.agents[0]?.state, 'closed')
+  assert.equal(finalState.team.agents[0]?.subscribed, false)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
