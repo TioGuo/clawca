@@ -1,8 +1,17 @@
 import type { ChatMessage, OpenClawProtocol } from './protocol'
+import {
+  buildDeviceAuthPayload,
+  signDeviceAuthPayload,
+  type DeviceIdentity
+} from './setup-code'
 
 export interface OpenClawClientOptions {
   serverUrl: string
   token?: string | null
+  bootstrapToken?: string | null
+  deviceToken?: string | null
+  deviceScopes?: readonly string[] | null
+  deviceIdentity?: DeviceIdentity | null
   protocol: OpenClawProtocol
   preferredProtocol?: 'gateway-ws' | 'openai-http' | null
   sessionKey: string
@@ -18,12 +27,16 @@ export interface PingResult {
   protocol: 'gateway-ws' | 'openai-http'
   latencyMs: number
   detail: string
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
 }
 
 export interface ChatResult {
   text: string
   protocol: 'gateway-ws' | 'openai-http'
   latencyMs: number
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
 }
 
 export class OpenClawError extends Error {
@@ -139,8 +152,43 @@ function randomId(prefix: string): string {
 }
 
 function looksLikeAuthFailure(message: string): boolean {
-  return /unauthoriz|forbidden|invalid.?token|auth|token|401|403/i.test(message)
+  return /unauthoriz|forbidden|invalid.?token|auth|token|not.?paired|pairing|401|403/i.test(message)
 }
+
+function formatHandshakeError(raw: string): string {
+  if (/not.?paired|pairing.?required/i.test(raw)) {
+    return `需要设备配对确认（${raw}）：请在云端 OpenClaw 的「设置 → 设备」同意「Clawca (Orca)」后重试`
+  }
+  if (/bootstrap|expired/i.test(raw)) {
+    return `设置码无效或已过期（${raw}）：请在 OpenClaw 点「新码」重新复制设置码`
+  }
+  return `OpenClaw Gateway 握手失败：${raw}`
+}
+
+function extractIssuedAuth(helloPayload: Record<string, unknown> | undefined): {
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+} {
+  if (!helloPayload || typeof helloPayload.auth !== 'object' || !helloPayload.auth) {
+    return {}
+  }
+  const auth = helloPayload.auth as Record<string, unknown>
+  const issuedDeviceToken =
+    typeof auth.deviceToken === 'string' && auth.deviceToken.trim()
+      ? auth.deviceToken.trim()
+      : undefined
+  const issuedScopes = Array.isArray(auth.scopes)
+    ? auth.scopes.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : undefined
+  return {
+    ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
+    ...(issuedScopes && issuedScopes.length > 0 ? { issuedScopes } : {})
+  }
+}
+
+const DEFAULT_OPERATOR_SCOPES = ['operator.read', 'operator.write'] as const
+const CLAWCA_CLIENT_ID = 'gateway-client'
+const CLAWCA_CLIENT_MODE = 'backend'
 
 function isExplicitHttpChatUrl(rawUrl: string): boolean {
   return /\/v1\/(chat\/completions|models|responses)\/?$/i.test(rawUrl.trim())
@@ -237,14 +285,71 @@ async function runGatewaySession<T>(
       )
     }, options.timeoutMs)
 
-    const sendConnect = () => {
+    const sendConnect = (challengeNonce = '', challengeTs?: number) => {
       if (connectSent || settled) return
       connectSent = true
       if (challengeTimer !== null) {
         clearTimeout(challengeTimer)
         challengeTimer = null
       }
-      const token = options.token?.trim()
+
+      const bootstrapToken = options.bootstrapToken?.trim() || undefined
+      const explicitToken = options.token?.trim() || undefined
+      const deviceToken = options.deviceToken?.trim() || undefined
+
+      const auth: Record<string, string> = {}
+      let signatureToken = ''
+      if (bootstrapToken) {
+        auth.bootstrapToken = bootstrapToken
+        signatureToken = bootstrapToken
+      } else if (explicitToken) {
+        auth.token = explicitToken
+        signatureToken = explicitToken
+      } else if (deviceToken) {
+        auth.deviceToken = deviceToken
+        signatureToken = deviceToken
+      }
+
+      const scopes =
+        !bootstrapToken && options.deviceScopes && options.deviceScopes.length > 0
+          ? [...options.deviceScopes]
+          : [...DEFAULT_OPERATOR_SCOPES]
+
+      let device:
+        | {
+            id: string
+            publicKey: string
+            signature: string
+            signedAt: number
+            nonce: string
+          }
+        | undefined
+
+      if (options.deviceIdentity) {
+        const signedAt =
+          typeof challengeTs === 'number' && Number.isFinite(challengeTs)
+            ? challengeTs
+            : Date.now()
+        const payload = buildDeviceAuthPayload({
+          deviceId: options.deviceIdentity.deviceId,
+          clientId: CLAWCA_CLIENT_ID,
+          clientMode: CLAWCA_CLIENT_MODE,
+          role: 'operator',
+          scopes,
+          signedAtMs: signedAt,
+          token: signatureToken,
+          nonce: challengeNonce
+        })
+        const signature = signDeviceAuthPayload(options.deviceIdentity.privateKeyPem, payload)
+        device = {
+          id: options.deviceIdentity.deviceId,
+          publicKey: options.deviceIdentity.publicKey,
+          signature,
+          signedAt,
+          nonce: challengeNonce
+        }
+      }
+
       const frame = {
         type: 'req',
         id: connectId,
@@ -253,14 +358,16 @@ async function runGatewaySession<T>(
           minProtocol: 3,
           maxProtocol: 4,
           client: {
-            id: 'clawca-orca',
+            id: CLAWCA_CLIENT_ID,
+            displayName: 'Clawca (Orca)',
             version: '0.2.0',
             platform: 'node',
-            mode: 'operator'
+            mode: CLAWCA_CLIENT_MODE
           },
           role: 'operator',
-          scopes: ['operator.read', 'operator.write'],
-          ...(token ? { auth: { token } } : {})
+          scopes,
+          ...(device ? { device } : {}),
+          ...(Object.keys(auth).length > 0 ? { auth } : {})
         }
       }
       try {
@@ -271,8 +378,8 @@ async function runGatewaySession<T>(
     }
 
     ws.addEventListener('open', () => {
-      // OpenClaw Gateway usually sends `connect.challenge` immediately; fallback after 350ms if not.
-      challengeTimer = setTimeout(() => sendConnect(), 350)
+      // OpenClaw Gateway sends `connect.challenge` right after open; fallback after 500ms if not.
+      challengeTimer = setTimeout(() => sendConnect('', Date.now()), 500)
     })
 
     ws.addEventListener('message', (event) => {
@@ -287,7 +394,10 @@ async function runGatewaySession<T>(
 
       if (!connected) {
         if (frame.type === 'event' && frame.event === 'connect.challenge') {
-          sendConnect()
+          const payload = frame.payload ?? {}
+          const nonce = typeof payload.nonce === 'string' ? payload.nonce : ''
+          const ts = typeof payload.ts === 'number' ? payload.ts : undefined
+          sendConnect(nonce, ts)
           return
         }
         if (frame.type === 'res' && frame.id === connectId) {
@@ -308,7 +418,7 @@ async function runGatewaySession<T>(
             reject(
               new OpenClawError(
                 looksLikeAuthFailure(errText) ? 'auth' : 'protocol',
-                `OpenClaw Gateway 握手失败：${errText}`
+                formatHandshakeError(errText)
               )
             )
           }
@@ -342,15 +452,18 @@ async function pingGatewayWs(options: OpenClawClientOptions): Promise<PingResult
   const startedAt = Date.now()
   return await runGatewaySession<PingResult>(options, (_ws, helloPayload, { resolve }) => {
     const latencyMs = Date.now() - startedAt
+    const issued = extractIssuedAuth(helloPayload)
     const proto =
       helloPayload && typeof helloPayload.protocol === 'number'
         ? `protocol v${helloPayload.protocol}`
         : 'Gateway WS'
+    const pairedHint = issued.issuedDeviceToken ? '，已配对并保存设备凭据' : ''
     resolve({
       ok: true,
       protocol: 'gateway-ws',
       latencyMs,
-      detail: `已通过 OpenClaw Gateway WebSocket 连接（${proto}，${latencyMs}ms）`
+      detail: `已通过 OpenClaw Gateway WebSocket 连接（${proto}，${latencyMs}ms${pairedHint}）`,
+      ...issued
     })
   })
 }
@@ -366,7 +479,8 @@ async function chatGatewayWs(
 
   return await runGatewaySession<ChatResult>(
     options,
-    (ws, _helloPayload, { setMessageHandler, resolve, reject }) => {
+    (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
+      const issued = extractIssuedAuth(helloPayload)
       let activeRunId: string | null = null
       let latestText = ''
 
@@ -422,7 +536,8 @@ async function chatGatewayWs(
           resolve({
             text: latestText.trim() || '（OpenClaw 返回了空回复）',
             protocol: 'gateway-ws',
-            latencyMs: Date.now() - startedAt
+            latencyMs: Date.now() - startedAt,
+            ...issued
           })
           return
         }
