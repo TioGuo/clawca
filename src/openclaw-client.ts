@@ -1,0 +1,714 @@
+import type { ChatMessage, OpenClawProtocol } from './protocol'
+
+export interface OpenClawClientOptions {
+  serverUrl: string
+  token?: string | null
+  protocol: OpenClawProtocol
+  preferredProtocol?: 'gateway-ws' | 'openai-http' | null
+  sessionKey: string
+  model: string
+  timeoutMs: number
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  WebSocketImpl?: typeof WebSocket
+}
+
+export interface PingResult {
+  ok: true
+  protocol: 'gateway-ws' | 'openai-http'
+  latencyMs: number
+  detail: string
+}
+
+export interface ChatResult {
+  text: string
+  protocol: 'gateway-ws' | 'openai-http'
+  latencyMs: number
+}
+
+export class OpenClawError extends Error {
+  readonly code: 'config' | 'auth' | 'network' | 'timeout' | 'protocol' | 'server'
+
+  constructor(
+    code: 'config' | 'auth' | 'network' | 'timeout' | 'protocol' | 'server',
+    message: string
+  ) {
+    super(message)
+    this.name = 'OpenClawError'
+    this.code = code
+  }
+}
+
+export function normalizeBaseUrl(rawUrl: string): URL {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    throw new OpenClawError('config', '请先填写云端 OpenClaw 服务地址')
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`
+  let url: URL
+  try {
+    url = new URL(withScheme)
+  } catch {
+    throw new OpenClawError('config', `服务地址格式无效：${trimmed}`)
+  }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) {
+    throw new OpenClawError('config', `不支持的协议：${url.protocol}（仅支持 http/https/ws/wss）`)
+  }
+  return url
+}
+
+export function deriveWsUrl(rawUrl: string): string {
+  const url = normalizeBaseUrl(rawUrl)
+  if (url.protocol === 'http:') url.protocol = 'ws:'
+  if (url.protocol === 'https:') url.protocol = 'wss:'
+  url.pathname = url.pathname
+    .replace(/\/v1\/chat\/completions\/?$/i, '')
+    .replace(/\/v1\/responses\/?$/i, '')
+    .replace(/\/v1\/models\/?$/i, '')
+    .replace(/\/health\/?$/i, '')
+    .replace(/\/+$/, '') || '/'
+  return url.toString()
+}
+
+export function deriveHttpEndpoints(rawUrl: string): {
+  chatUrl: string
+  modelsUrl: string
+  healthUrl: string
+} {
+  const url = normalizeBaseUrl(rawUrl)
+  if (url.protocol === 'ws:') url.protocol = 'http:'
+  if (url.protocol === 'wss:') url.protocol = 'https:'
+
+  const cleanPath = url.pathname.replace(/\/+$/, '')
+  if (/\/v1\/chat\/completions$/i.test(cleanPath)) {
+    const base = new URL(url.toString())
+    base.pathname = cleanPath.replace(/\/v1\/chat\/completions$/i, '') || '/'
+    const prefix = base.toString().replace(/\/+$/, '')
+    return {
+      chatUrl: url.toString().replace(/\/+$/, ''),
+      modelsUrl: `${prefix}/v1/models`,
+      healthUrl: `${prefix}/health`
+    }
+  }
+
+  if (/\/v1$/i.test(cleanPath)) {
+    const base = new URL(url.toString())
+    base.pathname = cleanPath.replace(/\/v1$/i, '') || '/'
+    const prefix = base.toString().replace(/\/+$/, '')
+    return {
+      chatUrl: `${prefix}/v1/chat/completions`,
+      modelsUrl: `${prefix}/v1/models`,
+      healthUrl: `${prefix}/health`
+    }
+  }
+
+  const prefix = `${url.origin}${cleanPath}`
+  return {
+    chatUrl: `${prefix}/v1/chat/completions`,
+    modelsUrl: `${prefix}/v1/models`,
+    healthUrl: `${prefix}/health`
+  }
+}
+
+export function extractTextFromContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part
+        if (part && typeof part === 'object') {
+          const record = part as Record<string, unknown>
+          if (typeof record.text === 'string') return record.text
+          if (typeof record.content === 'string') return record.content
+        }
+        return ''
+      })
+      .join('')
+  }
+  return ''
+}
+
+function randomId(prefix: string): string {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return `${prefix}-${suffix}`
+}
+
+function looksLikeAuthFailure(message: string): boolean {
+  return /unauthoriz|forbidden|invalid.?token|auth|token|401|403/i.test(message)
+}
+
+function isExplicitHttpChatUrl(rawUrl: string): boolean {
+  return /\/v1\/(chat\/completions|models|responses)\/?$/i.test(rawUrl.trim())
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+interface GatewayFrame {
+  type?: string
+  id?: string
+  ok?: boolean
+  event?: string
+  payload?: Record<string, unknown>
+  error?: { message?: string; code?: string | number } | string
+}
+
+async function runGatewaySession<T>(
+  options: OpenClawClientOptions,
+  onConnected: (
+    ws: WebSocket,
+    helloPayload: Record<string, unknown> | undefined,
+    handlers: {
+      setMessageHandler: (fn: (frame: GatewayFrame) => void) => void
+      resolve: (value: T) => void
+      reject: (err: Error) => void
+    }
+  ) => void
+): Promise<T> {
+  const WsCtor = options.WebSocketImpl ?? globalThis.WebSocket
+  if (typeof WsCtor !== 'function') {
+    throw new OpenClawError('protocol', '当前运行时不支持 WebSocket，请切换为 OpenAI HTTP 模式')
+  }
+
+  const wsUrl = deriveWsUrl(options.serverUrl)
+  const connectId = randomId('connect')
+
+  return await new Promise<T>((resolvePromise, rejectPromise) => {
+    let settled = false
+    let connected = false
+    let connectSent = false
+    let challengeTimer: ReturnType<typeof setTimeout> | null = null
+    let extraHandler: ((frame: GatewayFrame) => void) | null = null
+
+    const ws = new WsCtor(wsUrl)
+
+    const cleanup = () => {
+      if (challengeTimer !== null) {
+        clearTimeout(challengeTimer)
+        challengeTimer = null
+      }
+      clearTimeout(timeoutTimer)
+      options.signal?.removeEventListener('abort', onAbort)
+      try {
+        if (ws.readyState === WsCtor.OPEN || ws.readyState === WsCtor.CONNECTING) {
+          ws.close(1000, 'done')
+        }
+      } catch {
+        // Ignore close errors during teardown.
+      }
+    }
+
+    const resolve = (value: T) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolvePromise(value)
+    }
+
+    const reject = (err: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectPromise(err)
+    }
+
+    const onAbort = () => reject(new OpenClawError('timeout', '请求已取消'))
+    if (options.signal?.aborted) {
+      onAbort()
+      return
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+
+    const timeoutTimer = setTimeout(() => {
+      reject(
+        new OpenClawError(
+          'timeout',
+          connected
+            ? `等待 OpenClaw 回复超时（${Math.round(options.timeoutMs / 1000)}s）`
+            : `连接 OpenClaw Gateway 超时（${Math.round(options.timeoutMs / 1000)}s）`
+        )
+      )
+    }, options.timeoutMs)
+
+    const sendConnect = () => {
+      if (connectSent || settled) return
+      connectSent = true
+      if (challengeTimer !== null) {
+        clearTimeout(challengeTimer)
+        challengeTimer = null
+      }
+      const token = options.token?.trim()
+      const frame = {
+        type: 'req',
+        id: connectId,
+        method: 'connect',
+        params: {
+          minProtocol: 3,
+          maxProtocol: 4,
+          client: {
+            id: 'clawca-orca',
+            version: '0.2.0',
+            platform: 'node',
+            mode: 'operator'
+          },
+          role: 'operator',
+          scopes: ['operator.read', 'operator.write'],
+          ...(token ? { auth: { token } } : {})
+        }
+      }
+      try {
+        ws.send(JSON.stringify(frame))
+      } catch (err) {
+        reject(new OpenClawError('network', `发送 Gateway 握手失败：${formatErrorMessage(err)}`))
+      }
+    }
+
+    ws.addEventListener('open', () => {
+      // OpenClaw Gateway usually sends `connect.challenge` immediately; fallback after 350ms if not.
+      challengeTimer = setTimeout(() => sendConnect(), 350)
+    })
+
+    ws.addEventListener('message', (event) => {
+      if (settled) return
+      const raw = typeof event.data === 'string' ? event.data : String(event.data ?? '')
+      let frame: GatewayFrame
+      try {
+        frame = JSON.parse(raw) as GatewayFrame
+      } catch {
+        return
+      }
+
+      if (!connected) {
+        if (frame.type === 'event' && frame.event === 'connect.challenge') {
+          sendConnect()
+          return
+        }
+        if (frame.type === 'res' && frame.id === connectId) {
+          if (frame.ok) {
+            connected = true
+            onConnected(ws, frame.payload, {
+              setMessageHandler: (fn) => {
+                extraHandler = fn
+              },
+              resolve,
+              reject
+            })
+          } else {
+            const errText =
+              typeof frame.error === 'string'
+                ? frame.error
+                : frame.error?.message || 'Gateway 握手被拒绝'
+            reject(
+              new OpenClawError(
+                looksLikeAuthFailure(errText) ? 'auth' : 'protocol',
+                `OpenClaw Gateway 握手失败：${errText}`
+              )
+            )
+          }
+          return
+        }
+        return
+      }
+
+      extraHandler?.(frame)
+    })
+
+    ws.addEventListener('error', () => {
+      reject(
+        new OpenClawError(
+          'network',
+          `无法建立 WebSocket 连接到 ${wsUrl}（请检查地址、端口、HTTPS/WSS 反代或防火墙）`
+        )
+      )
+    })
+
+    ws.addEventListener('close', (event) => {
+      if (settled) return
+      const reason = event.reason ? `：${event.reason}` : ''
+      const msg = `Gateway 连接意外关闭（code ${event.code}${reason}）`
+      reject(new OpenClawError(looksLikeAuthFailure(msg) ? 'auth' : 'network', msg))
+    })
+  })
+}
+
+async function pingGatewayWs(options: OpenClawClientOptions): Promise<PingResult> {
+  const startedAt = Date.now()
+  return await runGatewaySession<PingResult>(options, (_ws, helloPayload, { resolve }) => {
+    const latencyMs = Date.now() - startedAt
+    const proto =
+      helloPayload && typeof helloPayload.protocol === 'number'
+        ? `protocol v${helloPayload.protocol}`
+        : 'Gateway WS'
+    resolve({
+      ok: true,
+      protocol: 'gateway-ws',
+      latencyMs,
+      detail: `已通过 OpenClaw Gateway WebSocket 连接（${proto}，${latencyMs}ms）`
+    })
+  })
+}
+
+async function chatGatewayWs(
+  options: OpenClawClientOptions,
+  text: string,
+  onDelta?: (partialText: string) => void
+): Promise<ChatResult> {
+  const startedAt = Date.now()
+  const chatReqId = randomId('chat')
+  const idempotencyKey = randomId('idem')
+
+  return await runGatewaySession<ChatResult>(
+    options,
+    (ws, _helloPayload, { setMessageHandler, resolve, reject }) => {
+      let activeRunId: string | null = null
+      let latestText = ''
+
+      setMessageHandler((frame) => {
+        if (frame.type === 'res' && frame.id === chatReqId) {
+          if (!frame.ok) {
+            const errText =
+              typeof frame.error === 'string'
+                ? frame.error
+                : frame.error?.message || 'chat.send 调用失败'
+            reject(
+              new OpenClawError(
+                looksLikeAuthFailure(errText) ? 'auth' : 'server',
+                `OpenClaw 拒绝消息：${errText}`
+              )
+            )
+            return
+          }
+          if (frame.payload && typeof frame.payload.runId === 'string') {
+            activeRunId = frame.payload.runId
+          }
+          return
+        }
+
+        if (frame.type !== 'event') return
+        if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
+
+        const payload = frame.payload ?? {}
+        const eventRunId = typeof payload.runId === 'string' ? payload.runId : null
+        if (activeRunId && eventRunId && eventRunId !== activeRunId) return
+
+        const state = typeof payload.state === 'string' ? payload.state : ''
+        const messageObj =
+          payload.message && typeof payload.message === 'object'
+            ? (payload.message as Record<string, unknown>)
+            : null
+        const messageText = messageObj ? extractTextFromContent(messageObj.content) : ''
+
+        if (messageText) {
+          latestText = messageText
+        } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
+          latestText += payload.delta
+        } else if (typeof payload.text === 'string' && payload.text.length > 0) {
+          latestText = payload.text
+        }
+
+        if (state === 'delta' || frame.event === 'chat.stream') {
+          if (latestText) onDelta?.(latestText)
+          return
+        }
+
+        if (state === 'final' || state === 'done') {
+          resolve({
+            text: latestText.trim() || '（OpenClaw 返回了空回复）',
+            protocol: 'gateway-ws',
+            latencyMs: Date.now() - startedAt
+          })
+          return
+        }
+
+        if (state === 'error' || state === 'aborted') {
+          const errText =
+            typeof payload.errorMessage === 'string'
+              ? payload.errorMessage
+              : typeof payload.error === 'string'
+                ? payload.error
+                : `OpenClaw 回复中断（${state}）`
+          reject(new OpenClawError('server', errText))
+        }
+      })
+
+      const sendFrame = {
+        type: 'req',
+        id: chatReqId,
+        method: 'chat.send',
+        params: {
+          sessionKey: options.sessionKey.trim() || 'agent:main:main',
+          message: text,
+          idempotencyKey
+        }
+      }
+      try {
+        ws.send(JSON.stringify(sendFrame))
+      } catch (err) {
+        reject(new OpenClawError('network', `发送 chat.send 失败：${formatErrorMessage(err)}`))
+      }
+    }
+  )
+}
+
+function buildAuthHeaders(token?: string | null): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  }
+  const clean = token?.trim()
+  if (clean) {
+    headers.Authorization = `Bearer ${clean}`
+  }
+  return headers
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (externalSignal?.aborted) {
+    throw new OpenClawError('timeout', '请求已取消')
+  }
+  externalSignal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal })
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new OpenClawError('timeout', `HTTP 请求超时（${Math.round(timeoutMs / 1000)}s）`)
+    }
+    throw new OpenClawError('network', `无法连接 ${url}：${formatErrorMessage(err)}`)
+  } finally {
+    clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', onAbort)
+  }
+}
+
+async function pingOpenAiHttp(options: OpenClawClientOptions): Promise<PingResult> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const { modelsUrl, healthUrl, chatUrl } = deriveHttpEndpoints(options.serverUrl)
+  const headers = buildAuthHeaders(options.token)
+  const startedAt = Date.now()
+
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    modelsUrl,
+    { method: 'GET', headers },
+    options.timeoutMs,
+    options.signal
+  )
+  const latencyMs = Date.now() - startedAt
+
+  if (res.ok) {
+    return {
+      ok: true,
+      protocol: 'openai-http',
+      latencyMs,
+      detail: `已通过 OpenAI HTTP 接口连接（${latencyMs}ms）`
+    }
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new OpenClawError('auth', `HTTP 鉴权失败（${res.status}），请检查 Gateway Token 是否正确`)
+  }
+
+  // Some OpenClaw builds expose /health and /v1/chat/completions without /v1/models.
+  const healthRes = await fetchWithTimeout(
+    fetchImpl,
+    healthUrl,
+    { method: 'GET', headers },
+    options.timeoutMs,
+    options.signal
+  )
+  const totalLatency = Date.now() - startedAt
+  if (healthRes.ok) {
+    return {
+      ok: true,
+      protocol: 'openai-http',
+      latencyMs: totalLatency,
+      detail: `已连通 OpenClaw HTTP 服务（/health OK，对话端点 ${chatUrl}，${totalLatency}ms）`
+    }
+  }
+  if (healthRes.status === 401 || healthRes.status === 403) {
+    throw new OpenClawError(
+      'auth',
+      `HTTP 鉴权失败（${healthRes.status}），请检查 Gateway Token 是否正确`
+    )
+  }
+  throw new OpenClawError(
+    'protocol',
+    `HTTP 探测返回 ${res.status} / ${healthRes.status}；若使用 HTTP 对话，请确认云端 OpenClaw 已开启 gateway.http.endpoints.chatCompletions.enabled`
+  )
+}
+
+async function chatOpenAiHttp(
+  options: OpenClawClientOptions,
+  history: readonly ChatMessage[],
+  text: string
+): Promise<ChatResult> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const { chatUrl } = deriveHttpEndpoints(options.serverUrl)
+  const headers = buildAuthHeaders(options.token)
+  const startedAt = Date.now()
+
+  const recentMessages = history
+    .filter((m) => !m.error && m.content.trim().length > 0)
+    .slice(-24)
+    .map((m) => ({ role: m.role, content: m.content }))
+
+  const payloadMessages =
+    recentMessages.length > 0 &&
+    recentMessages[recentMessages.length - 1]?.role === 'user' &&
+    recentMessages[recentMessages.length - 1]?.content === text
+      ? recentMessages
+      : [...recentMessages, { role: 'user' as const, content: text }]
+
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    chatUrl,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: options.model.trim() || 'openclaw:main',
+        messages: payloadMessages,
+        stream: false
+      })
+    },
+    options.timeoutMs,
+    options.signal
+  )
+
+  if (res.status === 401 || res.status === 403) {
+    throw new OpenClawError('auth', `OpenClaw HTTP 鉴权失败（${res.status}），请检查 Token`)
+  }
+  if (res.status === 404 || res.status === 405) {
+    throw new OpenClawError(
+      'protocol',
+      `端点 ${chatUrl} 返回 ${res.status}：请在云端 OpenClaw 开启 gateway.http.endpoints.chatCompletions.enabled，或改用 Gateway WebSocket 模式`
+    )
+  }
+  if (!res.ok) {
+    const bodyText = (await res.text().catch(() => '')).slice(0, 240)
+    throw new OpenClawError(
+      'server',
+      `OpenClaw HTTP 返回 ${res.status}${bodyText ? `：${bodyText}` : ''}`
+    )
+  }
+
+  let json: Record<string, unknown>
+  try {
+    json = (await res.json()) as Record<string, unknown>
+  } catch {
+    throw new OpenClawError('protocol', 'OpenClaw HTTP 返回了非 JSON 响应')
+  }
+
+  const choices = Array.isArray(json.choices) ? json.choices : []
+  const first = choices[0] as Record<string, unknown> | undefined
+  const message =
+    first && typeof first.message === 'object' && first.message
+      ? (first.message as Record<string, unknown>)
+      : null
+  const reply =
+    extractTextFromContent(message?.content) ||
+    (typeof json.output_text === 'string' ? json.output_text : '')
+
+  return {
+    text: reply.trim() || '（OpenClaw 返回了空回复）',
+    protocol: 'openai-http',
+    latencyMs: Date.now() - startedAt
+  }
+}
+
+export async function pingOpenClaw(options: OpenClawClientOptions): Promise<PingResult> {
+  normalizeBaseUrl(options.serverUrl)
+  if (options.protocol === 'gateway-ws') {
+    return await pingGatewayWs(options)
+  }
+  if (options.protocol === 'openai-http') {
+    return await pingOpenAiHttp(options)
+  }
+
+  const httpFirst =
+    options.preferredProtocol === 'openai-http' || isExplicitHttpChatUrl(options.serverUrl)
+  const first = httpFirst ? pingOpenAiHttp : pingGatewayWs
+  const second = httpFirst ? pingGatewayWs : pingOpenAiHttp
+
+  try {
+    return await first(options)
+  } catch (firstErr) {
+    if (firstErr instanceof OpenClawError && firstErr.code === 'auth') {
+      throw firstErr
+    }
+    try {
+      return await second(options)
+    } catch (secondErr) {
+      if (secondErr instanceof OpenClawError && secondErr.code === 'auth') {
+        throw secondErr
+      }
+      throw new OpenClawError(
+        'network',
+        `自动探测失败：WS 与 HTTP 均未连通（首选错误：${formatErrorMessage(firstErr)}；回退错误：${formatErrorMessage(secondErr)}）`
+      )
+    }
+  }
+}
+
+export async function sendOpenClawChat(
+  options: OpenClawClientOptions,
+  history: readonly ChatMessage[],
+  text: string,
+  onDelta?: (partialText: string) => void
+): Promise<ChatResult> {
+  normalizeBaseUrl(options.serverUrl)
+  const cleanText = text.trim()
+  if (!cleanText) {
+    throw new OpenClawError('config', '消息内容不能为空')
+  }
+
+  if (options.protocol === 'gateway-ws') {
+    return await chatGatewayWs(options, cleanText, onDelta)
+  }
+  if (options.protocol === 'openai-http') {
+    return await chatOpenAiHttp(options, history, cleanText)
+  }
+
+  const httpFirst =
+    options.preferredProtocol === 'openai-http' || isExplicitHttpChatUrl(options.serverUrl)
+  if (httpFirst) {
+    try {
+      return await chatOpenAiHttp(options, history, cleanText)
+    } catch (err) {
+      if (err instanceof OpenClawError && (err.code === 'auth' || err.code === 'server')) {
+        throw err
+      }
+      return await chatGatewayWs(options, cleanText, onDelta)
+    }
+  }
+
+  let receivedDelta = false
+  try {
+    return await chatGatewayWs(options, cleanText, (partial) => {
+      receivedDelta = true
+      onDelta?.(partial)
+    })
+  } catch (err) {
+    if (
+      receivedDelta ||
+      (err instanceof OpenClawError && (err.code === 'auth' || err.code === 'server'))
+    ) {
+      throw err
+    }
+    return await chatOpenAiHttp(options, history, cleanText)
+  }
+}
