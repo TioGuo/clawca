@@ -1413,7 +1413,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const epoch = teamEpoch
         const agents = await readManagedAgents(orca)
         const target = agents.find((item) => item.terminalId === event.terminalId)
-        if (!target || target.state === 'closed' || event.workspaceId !== target.workspaceId) return
+        const workspaceId = event.workspaceListId || event.workspaceId
+        if (!target || target.state === 'closed' || workspaceId !== target.workspaceId) return
         const { view } = await readConfig(orca)
         if (target.serverUrl !== view.serverUrl) return
 

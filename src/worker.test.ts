@@ -797,9 +797,16 @@ test('OpenClaw God mode spawns/closes agents in projects, stays silent by defaul
   assert.deepEqual(closedTerminals, [])
   await worker.request('clawca.setGodMode', { mode: 'auto' })
 
-  // 4. Now agent finishes while SUBSCRIBED -> pushes report to OpenClaw -> OpenClaw closes it!
+  // The list id is authoritative when the event carries both workspace formats.
   await worker.emit('agent.status.changed', {
-    workspaceId: 'ws-clawca-main',
+    workspaceId: 'ws-clawca-main', workspaceListId: 'other',
+    paneKey: 'pane-1', terminalId: 'term_silent_1', state: 'done', receivedAt: 1900
+  })
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(sentToOpenClaw.length, beforeStop)
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'legacy-workspace-id',
+    workspaceListId: 'ws-clawca-main',
     paneKey: 'pane-1',
     terminalId: 'term_silent_1',
     state: 'done',
