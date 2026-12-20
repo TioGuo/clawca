@@ -506,6 +506,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     let localSendInFlight = false
     let activeSessionKey = 'agent:main:main'
     let historyRefreshPending = false
+    let teamEpoch = 0
+    const approving = new Set<string>()
+    const teamEnabled = async (epoch: number) =>
+      (await orca.settings.get()).godMode !== 'off' && epoch === teamEpoch
 
     const gateway = new PersistentGatewayClient(
       {
@@ -965,6 +969,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const { view, options } = await buildClientOptions(signal)
       if (!view.serverUrl) return
       const existing = await readMessages(orca)
+      const epoch = teamEpoch
       const sessionOptions = { ...options, sessionKey: targetSessionKey || view.sessionKey }
       const replyId = makeMessageId('assistant')
 
@@ -972,6 +977,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       localSendInFlight = true
       let trackedRunId: string | null = null
       try {
+        if (!(await teamEnabled(epoch))) return
         const result = await sendOpenClawChat(sessionOptions, existing, text, undefined, {
           onRunId: (runId) => {
             trackedRunId = runId
@@ -993,7 +999,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
         await saveMessages(orca, [...latestMessages, assistantMessage])
         broadcastSnapshot(orca, await buildSnapshot())
-        await handleAssistantGodCommands(result.text, sessionOptions.sessionKey, autoDepth)
+        if (epoch === teamEpoch) await handleAssistantGodCommands(result.text, sessionOptions.sessionKey, autoDepth)
       } finally {
         localSendInFlight = prevFlag
         if (trackedRunId) {
@@ -1012,8 +1018,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       autoDepth: number,
       signal?: AbortSignal
     ): Promise<void> => {
+      const epoch = teamEpoch
       const results: Array<{ summary: string; result: Record<string, unknown> }> = []
       for (const cmd of commands) {
+        if (!(await teamEnabled(epoch)) || signal?.aborted) return
         const summary = describeGodCommand(cmd)
         try {
           const res = await executeGodCommand(orca, cmd, targetSessionKey)
@@ -1030,6 +1038,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
       }
       broadcastSnapshot(orca, await buildSnapshot())
+      if (!(await teamEnabled(epoch))) return
       const feedback = formatGodExecutionFeedback(results)
       await sendInternalTurnToOpenClaw(feedback, targetSessionKey, autoDepth + 1, signal)
     }
@@ -1059,7 +1068,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     }
 
     orca.panels.handle('clawca.setGodMode', async ({ mode }: { mode: GodMode }) => {
+      teamEpoch++
       await orca.settings.set('godMode', asGodMode(mode))
+      if (mode === 'off') await savePendingActions(orca, [])
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -1071,13 +1082,15 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const pending = await readPendingActions(orca)
         const target = pending.find((item) => item.id === actionId)
         const current = await readTeamState(orca)
-        if (!target || !current.pendingActions.some(item => item.id === actionId)) {
+        if (current.godMode !== 'approve' || approving.has(actionId) || !target || !current.pendingActions.some(item => item.id === actionId)) {
           return await buildSnapshot()
         }
-        await savePendingActions(
-          orca,
-          pending.filter((item) => item.id !== actionId)
-        )
+        approving.add(actionId)
+        try {
+          await savePendingActions(orca, pending.filter(item => item.id !== actionId))
+        } finally {
+          approving.delete(actionId)
+        }
         broadcastSnapshot(orca, await buildSnapshot())
 
         let cmd: GodCommand | null = null
@@ -1086,7 +1099,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         } catch {
           cmd = null
         }
-        if (cmd) {
+        if (cmd && (await readTeamState(orca)).godMode === 'approve') {
           await executeCommandsAndReport([cmd], target.sessionKey, 0, signal)
         }
         return await buildSnapshot()
@@ -1182,6 +1195,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         },
         { signal }
       ) => {
+        const epoch = teamEpoch
         const cleanText = text.trim()
         const attachmentList = Array.isArray(attachments) ? attachments : []
         const { view, prevConnection, options } = await buildClientOptions(signal)
@@ -1269,7 +1283,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           }
           await saveConnection(orca, nextConnection)
           broadcastSnapshot(orca, await buildSnapshot())
-          await handleAssistantGodCommands(result.text, view.sessionKey, 0, signal)
+          if (epoch === teamEpoch) await handleAssistantGodCommands(result.text, view.sessionKey, 0, signal)
           const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -1326,6 +1340,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     orca.events.on('agent.status.changed', (event) => {
       if (!event.terminalId) return
       void (async () => {
+        const epoch = teamEpoch
         const agents = await readManagedAgents(orca)
         const target = agents.find((item) => item.terminalId === event.terminalId)
         if (!target || target.state === 'closed' || event.workspaceId !== target.workspaceId) return
@@ -1334,7 +1349,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
         const nextState = event.state
         const shouldNotify =
-          target.subscribed &&
+          target.subscribed && (await teamEnabled(epoch)) &&
           target.watchStates.includes(nextState as 'done' | 'blocked' | 'waiting') &&
           target.lastReportedStateAt !== event.receivedAt
 
@@ -1351,7 +1366,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         await saveManagedAgents(orca, updated)
         broadcastSnapshot(orca, await buildSnapshot())
 
-        if (!shouldNotify) return
+        if (!shouldNotify || !(await teamEnabled(epoch))) return
 
         const tail = await readTerminalOutputById(orca, target.terminalId, 45)
         const report = [
@@ -1368,6 +1383,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           .filter(Boolean)
           .join('\n')
 
+        if (!(await teamEnabled(epoch))) return
         await sendInternalTurnToOpenClaw(report, target.sessionKey, 0).catch(() => {})
       })()
     })

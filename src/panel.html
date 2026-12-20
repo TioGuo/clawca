@@ -1180,7 +1180,7 @@
               允许云端 OpenClaw 在本机 Orca 项目中创建/关闭智能体。默认创建的智能体完成后保持静默，只有被订阅的智能体才会把消息回传给 OpenClaw。
             </p>
             <div class="mode-group" role="radiogroup" aria-label="军团指挥模式">
-              <button id="modeOff" class="mode-btn" type="button">关闭</button>
+              <button id="modeOff" class="mode-btn" type="button" title="停止指令与订阅回传，清空待审批项。已启动的终端继续运行">紧急停止</button>
               <button id="modeApprove" class="mode-btn" type="button">审批执行</button>
               <button id="modeAuto" class="mode-btn god" type="button">全自动 God</button>
             </div>
@@ -2111,7 +2111,7 @@
         els.modeAuto.classList.toggle('active', team.godMode === 'auto')
 
         els.btnSyncProtocol.disabled =
-          !state.snapshot.config.serverUrl || state.syncingProtocol || state.sending
+          team.godMode === 'off' || !state.snapshot.config.serverUrl || state.syncingProtocol || state.sending
         els.btnSyncProtocol.textContent = state.syncingProtocol
           ? '正在同步协议给 OpenClaw...'
           : '同步项目与指挥协议给 OpenClaw'
@@ -2160,6 +2160,7 @@
           if (ag.state !== 'closed') {
             const subBtn = document.createElement('button')
             subBtn.className = `ctx-toggle ${ag.subscribed ? 'active' : ''}`
+            subBtn.disabled = team.godMode === 'off'
             subBtn.type = 'button'
             subBtn.textContent = ag.subscribed ? '🔔 已订阅' : '🔕 静默'
             subBtn.title = ag.subscribed
@@ -2172,6 +2173,7 @@
 
             const closeBtn = document.createElement('button')
             closeBtn.className = 'btn btn-danger btn-xs'
+            closeBtn.disabled = team.godMode === 'off'
             closeBtn.type = 'button'
             closeBtn.textContent = '关闭'
             closeBtn.addEventListener('click', () => void closeManagedAgent(ag.terminalId))

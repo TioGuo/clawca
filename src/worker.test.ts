@@ -773,6 +773,17 @@ test('OpenClaw God mode spawns/closes agents in projects, stays silent by defaul
   })
   assert.equal(afterSub.team.agents[0]?.subscribed, true)
 
+  await worker.request('clawca.setGodMode', { mode: 'off' })
+  const beforeStop = sentToOpenClaw.length
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-clawca-main', paneKey: 'pane-1', terminalId: 'term_silent_1',
+    state: 'blocked', receivedAt: 1500
+  })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(sentToOpenClaw.length, beforeStop)
+  assert.deepEqual(closedTerminals, [])
+  await worker.request('clawca.setGodMode', { mode: 'auto' })
+
   // 4. Now agent finishes while SUBSCRIBED -> pushes report to OpenClaw -> OpenClaw closes it!
   await worker.emit('agent.status.changed', {
     workspaceId: 'ws-clawca-main',
@@ -823,5 +834,25 @@ test('explicit spawn targets must be exact and unambiguous', async () => {
   }
   const list = await executeGodCommand(api, { action: 'list_agents' }, 'other')
   assert.deepEqual(list.agents, [])
+  await worker.deactivate()
+})
+
+test('emergency stop invalidates outstanding approvals and skips subsequent reports', async () => {
+  let calls = 0
+  const worker = await mountWorker({
+    default: createWorkerActivator({ fetchImpl: async () => {
+      calls++
+      return Response.json({ choices: [{ message: { content:
+        '```clawca\n{"action":"list_projects"}\n```' } }] })
+    } }), deactivate
+  }, { host: mockHost({ settings: { protocol: 'openai-http', serverUrl: 'https://example.test' } }) })
+  const pending = await worker.request('clawca.sendMessage', { text: 'list' })
+  const actionId = pending.team.pendingActions[0].id
+  const stopped = await worker.request('clawca.setGodMode', { mode: 'off' })
+  assert.deepEqual(stopped.team.pendingActions, [])
+  await worker.request('clawca.approveAction', { actionId })
+  await worker.request('clawca.setGodMode', { mode: 'approve' })
+  await worker.request('clawca.approveAction', { actionId })
+  assert.equal(calls, 1)
   await worker.deactivate()
 })

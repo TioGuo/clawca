@@ -108,7 +108,7 @@ export async function readTeamState(orca: OrcaWorkerApi): Promise<TeamState> {
   return {
     godMode: asGodMode(settings.godMode),
     agents: agents.filter(owned),
-    pendingActions: pendingActions.filter(owned)
+    pendingActions: settings.godMode === 'off' ? [] : pendingActions.filter(owned)
   }
 }
 
@@ -202,7 +202,9 @@ export async function executeGodCommand(
   cmd: GodCommand,
   sessionKey: string
 ): Promise<Record<string, unknown>> {
-  const serverUrl = currentServer(await orca.settings.get())
+  const settings = await orca.settings.get()
+  if (settings.godMode === 'off') throw new Error('军团已关闭')
+  const serverUrl = currentServer(settings)
   const owned = (item: ManagedAgentRecord) =>
     item.serverUrl === serverUrl && item.sessionKey === sessionKey
   if ('terminalId' in cmd) {
@@ -307,6 +309,7 @@ export async function executeGodCommand(
             `找不到目标项目（projectId=${cmd.projectId ?? ''} / projectName=${cmd.projectName ?? ''}），请先调用 list_projects 查看项目列表`
           )
         }
+        if ((await orca.settings.get()).godMode === 'off') throw new Error('军团已关闭')
         const created = await orca.host.call('workspace.create', {
           projectId: project.id,
           ...(project.hostId ? { hostId: project.hostId } : {}),
@@ -327,6 +330,7 @@ export async function executeGodCommand(
         }
         workspaceId = matches[0].id
         workspaceName = matches[0].name
+        if ((await orca.settings.get()).godMode === 'off') throw new Error('军团已关闭')
         const launched = await orca.host.call('agent.launch', {
           workspaceId,
           agent: cmd.agent,
