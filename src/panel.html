@@ -399,6 +399,59 @@
         color: var(--fg);
       }
 
+      .msg-ctx-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 6px;
+        margin-bottom: 5px;
+        border-radius: 999px;
+        background: rgba(104, 217, 255, 0.12);
+        border: 1px solid rgba(104, 217, 255, 0.32);
+        color: var(--primary);
+        font-size: 10.5px;
+        font-weight: 500;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ctx-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 155px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--input-border);
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 11px;
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ctx-toggle:hover:not(:disabled) {
+        background: var(--accent);
+        color: var(--fg);
+      }
+
+      .ctx-toggle.active {
+        background: rgba(104, 217, 255, 0.14);
+        border-color: rgba(104, 217, 255, 0.5);
+        color: var(--primary);
+      }
+
+      .ctx-toggle:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
       .msg-row.assistant .msg-bubble {
         width: 100%;
         max-width: 100%;
@@ -874,7 +927,9 @@
               <button id="btnAttach" class="btn btn-ghost btn-xs" type="button" title="选择图片或文件（也支持 Ctrl+V 粘贴或拖拽）">
                 📎 附件
               </button>
-              <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+              <button id="btnContext" class="ctx-toggle" type="button" aria-pressed="false" title="点击开启：发送消息时自动附带当前 Orca 项目与分支上下文">
+                📁 上下文
+              </button>
             </div>
             <div class="composer-btns">
               <button id="btnClearChat" class="btn btn-ghost btn-xs" type="button">清空本地</button>
@@ -986,13 +1041,21 @@
             checkedAt: null
           },
           messages: [],
-          sessions: []
+          sessions: [],
+          workspace: null
         },
         tab: 'chat',
         sending: false,
         syncing: false,
         pairing: false,
         testing: false,
+        includeWorkspaceContext: (() => {
+          try {
+            return localStorage.getItem('clawca.includeWorkspaceContext') === '1'
+          } catch {
+            return false
+          }
+        })(),
         streamingText: '',
         externalStreamingText: '',
         pendingAttachments: [],
@@ -1020,6 +1083,7 @@
         attachError: $('attachError'),
         filePicker: $('filePicker'),
         btnAttach: $('btnAttach'),
+        btnContext: $('btnContext'),
         draftInput: $('draftInput'),
         btnClearChat: $('btnClearChat'),
         btnStop: $('btnStop'),
@@ -1294,11 +1358,45 @@
         }
       }
 
+      function formatWorkspaceLabel(ws) {
+        if (!ws) return ''
+        const name = ws.project || ws.displayName || '工作区'
+        return ws.branch ? `${name} · ${ws.branch}` : name
+      }
+
+      function renderWorkspaceToggle() {
+        const ws = state.snapshot.workspace
+        const active = Boolean(state.includeWorkspaceContext && ws)
+        els.btnContext.classList.toggle('active', active)
+        els.btnContext.setAttribute('aria-pressed', active ? 'true' : 'false')
+        els.btnContext.disabled = state.sending || !ws
+
+        if (!ws) {
+          els.btnContext.textContent = '📁 无工作区'
+          els.btnContext.title = '当前没有聚焦的 Orca 工作区'
+          return
+        }
+
+        const label = formatWorkspaceLabel(ws)
+        els.btnContext.textContent = active ? `✓ ${label}` : `📁 ${label}`
+        const detailLines = [
+          active ? '已开启：发送消息时自动带入以下 Orca 上下文（点击关闭）' : '点击开启：发送消息时自动带入以下 Orca 上下文',
+          ws.project ? `项目：${ws.project}` : `工作区：${ws.displayName}`,
+          ws.branch ? `分支：${ws.branch}` : null,
+          ws.path ? `路径：${ws.path}` : null,
+          ws.terminalTitles && ws.terminalTitles.length > 0
+            ? `终端：${ws.terminalTitles.join('、')}`
+            : null
+        ].filter(Boolean)
+        els.btnContext.title = detailLines.join('\n')
+      }
+
       function updateSendButtonState() {
         const hasPayload =
           els.draftInput.value.trim().length > 0 || state.pendingAttachments.length > 0
         els.btnSend.disabled = state.sending || !hasPayload
         els.btnAttach.disabled = state.sending
+        renderWorkspaceToggle()
       }
 
       function autoResizeComposer() {
@@ -1452,6 +1550,12 @@
           bubble.className = 'msg-bubble'
 
           if (msg.role === 'user') {
+            if (msg.workspaceContext) {
+              const ctxChip = document.createElement('div')
+              ctxChip.className = 'msg-ctx-chip'
+              ctxChip.textContent = `📁 ${formatWorkspaceLabel(msg.workspaceContext)}`
+              bubble.appendChild(ctxChip)
+            }
             const atts = Array.isArray(msg.attachments) ? msg.attachments : []
             if (atts.length > 0) {
               const attWrap = document.createElement('div')
@@ -1669,7 +1773,10 @@
             'clawca.sendMessage',
             {
               text,
-              ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {})
+              ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {}),
+              includeWorkspaceContext: Boolean(
+                state.includeWorkspaceContext && state.snapshot.workspace
+              )
             },
             { timeoutMs: 120_000 }
           )
@@ -1792,6 +1899,27 @@
       els.sessionSelect.addEventListener('change', (e) => void selectSession(e.target.value))
 
       els.btnAttach.addEventListener('click', () => els.filePicker.click())
+      els.btnContext.addEventListener('click', async () => {
+        state.includeWorkspaceContext = !state.includeWorkspaceContext
+        try {
+          localStorage.setItem(
+            'clawca.includeWorkspaceContext',
+            state.includeWorkspaceContext ? '1' : '0'
+          )
+        } catch {
+          // Ignore storage restrictions.
+        }
+        renderWorkspaceToggle()
+        if (state.includeWorkspaceContext) {
+          try {
+            const ws = await orca.plugin.request('clawca.refreshWorkspace')
+            state.snapshot = { ...state.snapshot, workspace: ws }
+            renderWorkspaceToggle()
+          } catch {
+            // Keep existing workspace snapshot.
+          }
+        }
+      })
       els.filePicker.addEventListener('change', (e) => {
         const input = e.target
         if (input.files && input.files.length > 0) {

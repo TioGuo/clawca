@@ -408,3 +408,101 @@ test('auto protocol falls back to OpenAI-compatible HTTP when WebSocket fails', 
   assert.equal(reply.messages[1]?.protocol, 'openai-http')
   await worker.deactivate()
 })
+
+test('reads Orca workspace context, reacts to workspace.changed, and injects context when enabled', async () => {
+  const sentMessages: string[] = []
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'chat.send') {
+      const p = frame.params as { message: string }
+      sentMessages.push(p.message)
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: `run-${sentMessages.length}` } })
+      emit({
+        type: 'event',
+        event: 'chat',
+        payload: {
+          runId: `run-${sentMessages.length}`,
+          sessionKey: 'agent:main:main',
+          state: 'final',
+          message: { content: '收到上下文！' }
+        }
+      })
+    }
+  })
+
+  let activeBranch = 'main'
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://cloud.openclaw.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main'
+    },
+    secrets: {
+      'openclaw.token': 'tok-ctx'
+    },
+    results: {
+      'workspace.readContext': () => ({
+        workspaceId: 'ws-clawca',
+        branch: activeBranch,
+        displayName: 'Clawca',
+        terminals: [{ id: 't1', title: 'dev-server' }]
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          {
+            id: 'ws-clawca',
+            kind: 'worktree',
+            name: 'Clawca',
+            project: 'Clawca',
+            path: 'C:\\Users\\Administrator\\orca\\projects\\Clawca',
+            branch: activeBranch,
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      })
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  const initial = await worker.request('clawca.state')
+  assert.equal(initial.workspace?.project, 'Clawca')
+  assert.equal(initial.workspace?.branch, 'main')
+  assert.equal(initial.workspace?.path, 'C:\\Users\\Administrator\\orca\\projects\\Clawca')
+  assert.deepEqual(initial.workspace?.terminalTitles, ['dev-server'])
+
+  activeBranch = 'feat/context'
+  await worker.emit('workspace.changed', {
+    workspaceId: 'ws-clawca',
+    branch: 'feat/context',
+    displayName: 'Clawca'
+  })
+  await new Promise((r) => setTimeout(r, 20))
+
+  const afterCtxSend = await worker.request('clawca.sendMessage', {
+    text: '帮我 review 一下当前分支',
+    includeWorkspaceContext: true
+  })
+  assert.equal(afterCtxSend.messages[0]?.content, '帮我 review 一下当前分支')
+  assert.equal(afterCtxSend.messages[0]?.workspaceContext?.branch, 'feat/context')
+  assert.ok(sentMessages[0]?.includes('[Orca 当前工作区上下文]'))
+  assert.ok(sentMessages[0]?.includes('- 项目：Clawca'))
+  assert.ok(sentMessages[0]?.includes('- 分支：feat/context'))
+  assert.ok(sentMessages[0]?.includes('- 终端：dev-server'))
+  assert.ok(sentMessages[0]?.endsWith('帮我 review 一下当前分支'))
+
+  await worker.request('clawca.sendMessage', {
+    text: '普通消息不带上下文',
+    includeWorkspaceContext: false
+  })
+  assert.equal(sentMessages[1], '普通消息不带上下文')
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
