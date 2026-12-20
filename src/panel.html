@@ -2261,7 +2261,33 @@
         }
       }
 
-      // Drafts and attachment bytes stay in this panel only.
+      // Only draft text crosses the panel boundary before sending.
+      let draftTimer
+      let draftVersion = 0
+      function draftRequest(key, text) {
+        const [serverUrl, sessionKey] = JSON.parse(key)
+        return orca.plugin.request('clawca.draft', { serverUrl, sessionKey, text })
+      }
+
+      function draftWarning(key) {
+        if (composerKey !== key) return
+        state.attachError = '无法读写加密草稿，请在关闭面板前保留文字。'
+        renderAttachments()
+      }
+
+      function saveDraft(key, text) {
+        void draftRequest(key, text).catch(() => draftWarning(key))
+      }
+
+      function flushDraft() {
+        if (!draftTimer) return
+        clearTimeout(draftTimer)
+        draftTimer = null
+        saveDraft(composerKey, els.draftInput.value)
+      }
+
+      window.addEventListener('pagehide', flushDraft)
+      els.draftInput.addEventListener('blur', flushDraft)
       const failedTurns = new Map()
       const drafts = new Map()
       let composerKey = ''
@@ -2272,6 +2298,8 @@
       function switchComposer() {
         const key = chatKey(state.snapshot.config)
         if (key === composerKey) return
+        flushDraft()
+        const version = ++draftVersion
         if (composerKey && (els.draftInput.value || state.pendingAttachments.length)) {
           drafts.set(composerKey, { text: els.draftInput.value, files: state.pendingAttachments })
         }
@@ -2280,6 +2308,14 @@
         drafts.delete(key)
         els.draftInput.value = draft?.text || ''
         state.pendingAttachments = draft?.files || []
+        if (!draft && state.snapshot.config.serverUrl) {
+          void draftRequest(key).then(({ text }) => {
+            if (version !== draftVersion || composerKey !== key || !text || els.draftInput.value) return
+            els.draftInput.value = text
+            autoResizeComposer()
+            updateSendButtonState()
+          }).catch(() => draftWarning(key))
+        }
         $('sessionEditor').classList.add('hidden')
         state.includeTerminalOutput = false
         state.attachError = ''
@@ -2474,6 +2510,8 @@
         state.notice = null
         state.attachError = ''
         if (!retry) {
+          flushDraft()
+          draftVersion++
           state.pendingAttachments = []
           state.includeTerminalOutput = false
           els.draftInput.value = ''
@@ -2507,6 +2545,7 @@
           if (chatKey(snapshot.config) !== key) return
           const lastUser = [...snapshot.messages].reverse().find((m) => m.role === 'user')
           if (lastUser?.failedSend) recover()
+          else if (!retry && key === composerKey && !els.draftInput.value) saveDraft(key, '')
           if (previewUrls.some(Boolean)) {
             if (lastUser) {
               state.sentThumbnails.set(lastUser.id, previewUrls)
@@ -2831,6 +2870,9 @@
       })
 
       els.draftInput.addEventListener('input', () => {
+        draftVersion++
+        clearTimeout(draftTimer)
+        if (composerKey) draftTimer = setTimeout(flushDraft, 300)
         autoResizeComposer()
         updateSendButtonState()
       })
