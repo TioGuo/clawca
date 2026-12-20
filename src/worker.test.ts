@@ -480,9 +480,12 @@ test('reads Orca workspace context, reacts to workspace.changed, and injects con
 
   activeBranch = 'feat/context'
   await worker.emit('workspace.changed', {
-    workspaceId: 'ws-clawca',
-    branch: 'feat/context',
-    displayName: 'Clawca'
+    context: {
+      workspaceId: 'ws-clawca',
+      branch: 'feat/context',
+      displayName: 'Clawca',
+      terminals: [{ id: 't1', title: 'dev-server' }]
+    }
   })
   await new Promise((r) => setTimeout(r, 20))
 
