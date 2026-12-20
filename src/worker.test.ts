@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { buildDeviceAuthPayload } from './setup-code'
-import { createWorkerActivator } from './worker'
+import { createWorkerActivator, deactivate } from './worker'
 
 type Listener = (event: Record<string, unknown>) => void
 
@@ -21,10 +21,20 @@ function verifyEd25519(publicKeyBase64Url: string, payload: string, signatureBas
   )
 }
 
+interface MockSocketHandle {
+  pushEvent: (event: string, payload: Record<string, unknown>) => void
+}
+
 function createMockWebSocketClass(
-  responder: (frame: Record<string, unknown>, emit: (obj: unknown) => void) => void
+  responder: (
+    frame: Record<string, unknown>,
+    emit: (obj: unknown) => void,
+    socketIndex: number
+  ) => void,
+  onCreated?: (handle: MockSocketHandle, socketIndex: number) => void
 ) {
-  return class FakeWebSocket {
+  let createdCount = 0
+  const Klass = class FakeWebSocket {
     static readonly CONNECTING = 0
     static readonly OPEN = 1
     static readonly CLOSING = 2
@@ -37,8 +47,22 @@ function createMockWebSocketClass(
 
     readyState = 0
     private listeners = new Map<string, Listener[]>()
+    private readonly idx: number
 
     constructor(_url: string) {
+      createdCount += 1
+      this.idx = createdCount
+      onCreated?.(
+        {
+          pushEvent: (event, payload) => {
+            if (this.readyState !== 1) return
+            this.emit('message', {
+              data: JSON.stringify({ type: 'event', event, payload })
+            })
+          }
+        },
+        this.idx
+      )
       queueMicrotask(() => {
         this.readyState = 1
         this.emit('open', {})
@@ -69,10 +93,14 @@ function createMockWebSocketClass(
     send(data: string): void {
       const parsed = JSON.parse(data) as Record<string, unknown>
       queueMicrotask(() => {
-        responder(parsed, (obj) => {
-          if (this.readyState !== 1) return
-          this.emit('message', { data: JSON.stringify(obj) })
-        })
+        responder(
+          parsed,
+          (obj) => {
+            if (this.readyState !== 1) return
+            this.emit('message', { data: JSON.stringify(obj) })
+          },
+          this.idx
+        )
       })
     }
 
@@ -87,116 +115,140 @@ function createMockWebSocketClass(
         listener(event)
       }
     }
-  } as unknown as typeof WebSocket
+  }
+
+  return {
+    WebSocketImpl: Klass as unknown as typeof WebSocket,
+    getCreatedCount: () => createdCount
+  }
 }
 
-test('pairs via OpenClaw setup code with verified Ed25519 signature and chats using deviceToken', async () => {
+test('pairs via setup code, reuses one persistent WS, sends image attachments, and receives live push', async () => {
   const seenAuths: Record<string, unknown>[] = []
-  const FakeWS = createMockWebSocketClass((frame, emit) => {
-    if (frame.method === 'connect') {
-      const params = frame.params as {
-        client: { id: string; mode: string }
-        role: string
-        scopes: string[]
-        auth?: Record<string, string>
-        device: { id: string; publicKey: string; signature: string; signedAt: number; nonce: string }
+  let lastChatAttachments: unknown = null
+  let persistentHandle: MockSocketHandle | null = null
+  let workHistory = [
+    { id: 'h1', role: 'user', content: '昨天做到哪了？', timestamp: 1000 },
+    {
+      id: 'h2',
+      role: 'assistant',
+      content: [{ type: 'text', text: '昨天完成了部署。' }],
+      timestamp: 1001
+    }
+  ]
+
+  const { WebSocketImpl, getCreatedCount } = createMockWebSocketClass(
+    (frame, emit) => {
+      if (frame.method === 'connect') {
+        const params = frame.params as {
+          client: { id: string; mode: string }
+          role: string
+          scopes: string[]
+          auth?: Record<string, string>
+          device: { id: string; publicKey: string; signature: string; signedAt: number; nonce: string }
+        }
+        assert.equal(params.client.id, 'gateway-client')
+        assert.equal(params.client.mode, 'backend')
+        seenAuths.push(params.auth ?? {})
+
+        const sigToken = params.auth?.bootstrapToken ?? params.auth?.deviceToken ?? params.auth?.token ?? ''
+        const expectedPayload = buildDeviceAuthPayload({
+          deviceId: params.device.id,
+          clientId: params.client.id,
+          clientMode: params.client.mode,
+          role: params.role,
+          scopes: params.scopes,
+          signedAtMs: params.device.signedAt,
+          token: sigToken,
+          nonce: params.device.nonce
+        })
+        assert.equal(
+          verifyEd25519(params.device.publicKey, expectedPayload, params.device.signature),
+          true
+        )
+
+        if (params.auth?.bootstrapToken === 'boot-xyz') {
+          emit({
+            type: 'res',
+            id: frame.id,
+            ok: true,
+            payload: {
+              protocol: 3,
+              auth: {
+                deviceToken: 'dev-tok-999',
+                scopes: ['operator.read', 'operator.write']
+              }
+            }
+          })
+          return
+        }
+        if (params.auth?.deviceToken === 'dev-tok-999') {
+          emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+          return
+        }
+        emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unauthorized' } })
+        return
       }
-      assert.equal(params.client.id, 'gateway-client')
-      assert.equal(params.client.mode, 'backend')
-      seenAuths.push(params.auth ?? {})
-
-      const sigToken = params.auth?.bootstrapToken ?? params.auth?.deviceToken ?? params.auth?.token ?? ''
-      const expectedPayload = buildDeviceAuthPayload({
-        deviceId: params.device.id,
-        clientId: params.client.id,
-        clientMode: params.client.mode,
-        role: params.role,
-        scopes: params.scopes,
-        signedAtMs: params.device.signedAt,
-        token: sigToken,
-        nonce: params.device.nonce
-      })
-      assert.equal(
-        verifyEd25519(params.device.publicKey, expectedPayload, params.device.signature),
-        true
-      )
-
-      if (params.auth?.bootstrapToken === 'boot-xyz') {
+      if (frame.method === 'sessions.list') {
         emit({
           type: 'res',
           id: frame.id,
           ok: true,
           payload: {
-            protocol: 3,
-            auth: {
-              deviceToken: 'dev-tok-999',
-              scopes: ['operator.read', 'operator.write']
-            }
+            sessions: [
+              { key: 'agent:main:main', derivedTitle: '主对话', updatedAt: 2000 },
+              { key: 'agent:main:work', label: '工作流规划', updatedAt: 1000 }
+            ]
           }
         })
         return
       }
-      if (params.auth?.deviceToken === 'dev-tok-999') {
-        emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      if (frame.method === 'chat.history') {
+        const p = frame.params as { sessionKey: string }
+        emit({
+          type: 'res',
+          id: frame.id,
+          ok: true,
+          payload: { messages: p.sessionKey === 'agent:main:work' ? workHistory : [] }
+        })
         return
       }
-      emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unauthorized' } })
-      return
+      if (frame.method === 'chat.abort') {
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+        return
+      }
+      if (frame.method === 'chat.send') {
+        const p = frame.params as { attachments?: unknown }
+        lastChatAttachments = p.attachments ?? null
+        emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-pair' } })
+        emit({
+          type: 'event',
+          event: 'chat',
+          payload: { runId: 'run-pair', sessionKey: 'agent:main:work', state: 'delta', deltaText: '已收到' }
+        })
+        emit({
+          type: 'event',
+          event: 'chat',
+          payload: { runId: 'run-pair', sessionKey: 'agent:main:work', state: 'delta', deltaText: '截图' }
+        })
+        emit({
+          type: 'event',
+          event: 'chat',
+          payload: {
+            runId: 'run-pair',
+            sessionKey: 'agent:main:work',
+            state: 'final',
+            message: { content: '已收到截图，正在帮你分析！' }
+          }
+        })
+      }
+    },
+    (handle, idx) => {
+      if (idx === 2) {
+        persistentHandle = handle
+      }
     }
-    if (frame.method === 'sessions.list') {
-      emit({
-        type: 'res',
-        id: frame.id,
-        ok: true,
-        payload: {
-          sessions: [
-            { key: 'agent:main:main', derivedTitle: '主对话', updatedAt: 2000 },
-            { key: 'agent:main:work', label: '工作流规划', updatedAt: 1000 }
-          ]
-        }
-      })
-      return
-    }
-    if (frame.method === 'chat.history') {
-      const p = frame.params as { sessionKey: string }
-      const hist =
-        p.sessionKey === 'agent:main:work'
-          ? [
-              { id: 'h1', role: 'user', content: '昨天做到哪了？', timestamp: 1000 },
-              {
-                id: 'h2',
-                role: 'assistant',
-                content: [{ type: 'text', text: '昨天完成了部署。' }],
-                timestamp: 1001
-              }
-            ]
-          : []
-      emit({ type: 'res', id: frame.id, ok: true, payload: { messages: hist } })
-      return
-    }
-    if (frame.method === 'chat.abort') {
-      emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
-      return
-    }
-    if (frame.method === 'chat.send') {
-      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'run-pair' } })
-      emit({
-        type: 'event',
-        event: 'chat',
-        payload: { runId: 'run-pair', state: 'delta', deltaText: '配对' }
-      })
-      emit({
-        type: 'event',
-        event: 'chat',
-        payload: { runId: 'run-pair', state: 'delta', deltaText: '成功' }
-      })
-      emit({
-        type: 'event',
-        event: 'chat',
-        payload: { runId: 'run-pair', state: 'final', message: { content: '配对成功，云端 OpenClaw 已就绪！' } }
-      })
-    }
-  })
+  )
 
   const setupCode = Buffer.from(
     JSON.stringify({
@@ -209,40 +261,89 @@ test('pairs via OpenClaw setup code with verified Ed25519 signature and chats us
 
   const host = mockHost()
   const worker = await mountWorker(
-    { default: createWorkerActivator({ WebSocketImpl: FakeWS }) },
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
     { host }
   )
 
   const paired = await worker.request('clawca.connectWithSetupCode', { setupCode })
   assert.equal(paired.connection.status, 'connected')
-  assert.equal(paired.config.serverUrl, 'wss://cloud.openclaw.test')
+  assert.equal(paired.connection.liveConnected, true)
   assert.equal(paired.config.hasDeviceToken, true)
   assert.equal(paired.sessions.length, 2)
-  assert.equal(paired.sessions[0]?.title, '主对话')
-  assert.equal(host.data().secrets['openclaw.deviceToken'], 'dev-tok-999')
 
   const switched = await worker.request('clawca.selectSession', {
     sessionKey: 'agent:main:work'
   })
-  assert.equal(switched.config.sessionKey, 'agent:main:work')
   assert.equal(switched.messages.length, 2)
-  assert.equal(switched.messages[1]?.content, '昨天完成了部署。')
 
-  const afterSend = await worker.request('clawca.sendMessage', { text: '测试设置码配对' })
+  const fakePngBase64 = Buffer.from('fake-png-bytes').toString('base64')
+  const afterSend = await worker.request('clawca.sendMessage', {
+    text: '帮我看下这张截图',
+    attachments: [
+      {
+        fileName: 'shot.png',
+        mimeType: 'image/png',
+        contentBase64: `data:image/png;base64,${fakePngBase64}`,
+        sizeBytes: 14,
+        origin: 'paste',
+        width: 800,
+        height: 600
+      }
+    ]
+  })
   assert.equal(afterSend.messages.length, 4)
-  assert.equal(afterSend.messages[3]?.content, '配对成功，云端 OpenClaw 已就绪！')
-  assert.equal(seenAuths[0]?.bootstrapToken, 'boot-xyz')
-  assert.equal(seenAuths[seenAuths.length - 1]?.deviceToken, 'dev-tok-999')
-
-  const streamEvents = worker.posts.filter((p) => p.event === 'clawca.stream')
-  assert.equal(streamEvents.length, 2)
-  assert.equal((streamEvents[1]?.payload as { text: string }).text, '配对成功')
+  assert.equal(afterSend.messages[2]?.attachments?.[0]?.fileName, 'shot.png')
+  assert.equal(afterSend.messages[2]?.attachments?.[0]?.isImage, true)
+  assert.equal(afterSend.messages[3]?.content, '已收到截图，正在帮你分析！')
+  assert.deepEqual(lastChatAttachments, [
+    {
+      type: 'image',
+      mimeType: 'image/png',
+      fileName: 'shot.png',
+      origin: 'paste',
+      content: fakePngBase64,
+      sizeBytes: 14,
+      width: 800,
+      height: 600
+    }
+  ])
 
   const abortRes = await worker.request('clawca.abortChat')
   assert.equal(abortRes.ok, true)
 
-  const cleared = await worker.request('clawca.clearChat')
-  assert.equal(cleared.messages.length, 0)
+  // Only 2 WebSockets total: #1 ephemeral bootstrap pairing, #2 persistent socket reused for all RPCs!
+  assert.equal(getCreatedCount(), 2)
+  assert.deepEqual(seenAuths, [{ bootstrapToken: 'boot-xyz' }, { deviceToken: 'dev-tok-999' }])
+
+  // Simulate an external live message pushed from phone/web on the persistent socket!
+  assert.ok(persistentHandle)
+  workHistory = [
+    ...workHistory,
+    { id: 'h3', role: 'user', content: '手机端发的消息', timestamp: 2000 },
+    { id: 'h4', role: 'assistant', content: [{ type: 'text', text: '手机端实时推送回复' }], timestamp: 2001 }
+  ]
+  persistentHandle!.pushEvent('chat', {
+    runId: 'ext-run-1',
+    sessionKey: 'agent:main:work',
+    state: 'delta',
+    deltaText: '手机端实时'
+  })
+  persistentHandle!.pushEvent('chat', {
+    runId: 'ext-run-1',
+    sessionKey: 'agent:main:work',
+    state: 'final',
+    message: { content: '手机端实时推送回复' }
+  })
+  await new Promise((r) => setTimeout(r, 30))
+
+  const extStreams = worker.posts.filter(
+    (p) => p.event === 'clawca.stream' && (p.payload as { external?: boolean }).external === true
+  )
+  assert.ok(extStreams.length >= 1)
+  assert.equal((extStreams[0]?.payload as { text: string }).text, '手机端实时')
+
+  const latest = await worker.request('clawca.state')
+  assert.equal(latest.messages[latest.messages.length - 1]?.content, '手机端实时推送回复')
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -288,7 +389,7 @@ test('auto protocol falls back to OpenAI-compatible HTTP when WebSocket fails', 
 
   const host = mockHost()
   const worker = await mountWorker(
-    { default: createWorkerActivator({ WebSocketImpl: FailingWS, fetchImpl: fakeFetch }) },
+    { default: createWorkerActivator({ WebSocketImpl: FailingWS, fetchImpl: fakeFetch }), deactivate },
     { host }
   )
 

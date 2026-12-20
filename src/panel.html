@@ -281,10 +281,28 @@
         flex: 1;
         min-height: 0;
         flex-direction: column;
+        position: relative;
       }
 
       .view.active {
         display: flex;
+      }
+
+      .view.drag-over::after {
+        content: '松开鼠标添加图片或文件附件';
+        position: absolute;
+        inset: 8px;
+        border: 2px dashed var(--primary);
+        border-radius: var(--radius);
+        background: rgba(10, 32, 56, 0.72);
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 600;
+        pointer-events: none;
+        z-index: 20;
       }
 
       /* Chat list */
@@ -343,7 +361,42 @@
       .msg-row.user .msg-bubble {
         background: var(--muted);
         color: var(--fg);
+      }
+
+      .msg-user-text {
         white-space: pre-wrap;
+      }
+
+      .msg-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+
+      .msg-attachments.only {
+        margin-bottom: 0;
+      }
+
+      .msg-thumb {
+        max-width: 180px;
+        max-height: 140px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        display: block;
+        object-fit: cover;
+      }
+
+      .msg-file-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        font-size: 11px;
+        color: var(--fg);
       }
 
       .msg-row.assistant .msg-bubble {
@@ -496,6 +549,73 @@
         font-size: 12px;
       }
 
+      /* Pending attachment strip */
+      .attach-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .attach-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        max-width: 100%;
+      }
+
+      .attach-thumb {
+        width: 34px;
+        height: 34px;
+        border-radius: 4px;
+        object-fit: cover;
+        flex-shrink: 0;
+      }
+
+      .attach-info {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        max-width: 150px;
+      }
+
+      .attach-name {
+        font-size: 11px;
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .attach-size {
+        font-size: 10px;
+        color: var(--muted-fg);
+      }
+
+      .attach-remove {
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+        padding: 2px 4px;
+        border-radius: 4px;
+      }
+
+      .attach-remove:hover {
+        background: var(--accent);
+        color: var(--danger);
+      }
+
+      .attach-error {
+        font-size: 11px;
+        color: var(--danger);
+      }
+
       /* Composer */
       .composer {
         border-top: 1px solid var(--border);
@@ -531,18 +651,29 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        gap: 6px;
+      }
+
+      .composer-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
       }
 
       .hint {
         font-size: 11px;
         color: var(--muted-fg);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .composer-btns {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-shrink: 0;
       }
 
       /* Settings view */
@@ -729,14 +860,22 @@
         <div id="messages" class="messages"></div>
 
         <div id="composer" class="composer hidden">
+          <div id="attachStrip" class="attach-strip hidden"></div>
+          <div id="attachError" class="attach-error hidden"></div>
+          <input id="filePicker" type="file" multiple class="hidden" />
           <textarea
             id="draftInput"
             class="composer-input"
             rows="1"
-            placeholder="发消息给云端 OpenClaw（Enter 发送，Shift+Enter 换行）"
+            placeholder="发消息或 Ctrl+V 粘贴截图/文件（Enter 发送，Shift+Enter 换行）"
           ></textarea>
           <div class="composer-bar">
-            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <div class="composer-left">
+              <button id="btnAttach" class="btn btn-ghost btn-xs" type="button" title="选择图片或文件（也支持 Ctrl+V 粘贴或拖拽）">
+                📎 附件
+              </button>
+              <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            </div>
             <div class="composer-btns">
               <button id="btnClearChat" class="btn btn-ghost btn-xs" type="button">清空本地</button>
               <button id="btnStop" class="btn btn-danger btn-xs hidden" type="button">停止</button>
@@ -758,7 +897,7 @@
               </div>
             </div>
             <p class="card-desc">
-              在云端 OpenClaw 打开「设置 → 设备 → 连接设备 → 复制设置码」，粘贴到这里即可自动配对并拉取历史会话。
+              在云端 OpenClaw 打开「设置 → 设备 → 连接设备 → 复制设置码」，粘贴到这里即可自动配对并建立常驻长连接。
             </p>
             <div class="field">
               <label for="setupCodeInput">OpenClaw 设置码</label>
@@ -823,6 +962,9 @@
     </div>
 
     <script>
+      const MAX_ATTACHMENTS = 4
+      const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024
+
       const state = {
         snapshot: {
           config: {
@@ -838,6 +980,7 @@
           connection: {
             status: 'unconfigured',
             activeProtocol: null,
+            liveConnected: false,
             latencyMs: null,
             detail: '尚未配置云端 OpenClaw 地址',
             checkedAt: null
@@ -851,6 +994,10 @@
         pairing: false,
         testing: false,
         streamingText: '',
+        externalStreamingText: '',
+        pendingAttachments: [],
+        attachError: '',
+        sentThumbnails: new Map(),
         notice: null,
         didInitialSync: false
       }
@@ -869,6 +1016,10 @@
         btnSyncHistory: $('btnSyncHistory'),
         messages: $('messages'),
         composer: $('composer'),
+        attachStrip: $('attachStrip'),
+        attachError: $('attachError'),
+        filePicker: $('filePicker'),
+        btnAttach: $('btnAttach'),
         draftInput: $('draftInput'),
         btnClearChat: $('btnClearChat'),
         btnStop: $('btnStop'),
@@ -902,6 +1053,12 @@
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;')
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} B`
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
       }
 
       function renderInlineMarkdown(text) {
@@ -1021,8 +1178,127 @@
             }, 1200)
           }
         } catch {
-          // Ignore clipboard refusal in restricted frames.
+          // Ignore clipboard refusal.
         }
+      }
+
+      function readFileAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result || ''))
+          reader.onerror = () => reject(new Error(`读取文件 ${file.name} 失败`))
+          reader.readAsDataURL(file)
+        })
+      }
+
+      function probeImageSize(dataUrl) {
+        return new Promise((resolve) => {
+          const img = new Image()
+          img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+          img.onerror = () => resolve({})
+          img.src = dataUrl
+        })
+      }
+
+      async function addFiles(fileList, origin) {
+        const files = Array.from(fileList || [])
+        if (files.length === 0) return
+        state.attachError = ''
+
+        for (const file of files) {
+          if (state.pendingAttachments.length >= MAX_ATTACHMENTS) {
+            state.attachError = `单条消息最多附加 ${MAX_ATTACHMENTS} 个文件`
+            break
+          }
+          if (file.size > MAX_ATTACHMENT_BYTES) {
+            state.attachError = `${file.name || '文件'} 超过 6 MB 限制，已跳过`
+            continue
+          }
+          try {
+            const dataUrl = await readFileAsDataUrl(file)
+            const commaIdx = dataUrl.indexOf(',')
+            const contentBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl
+            const mimeType = file.type || 'application/octet-stream'
+            const isImage = mimeType.startsWith('image/')
+            const ext = mimeType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png'
+            const fileName =
+              file.name && file.name.trim()
+                ? file.name.trim()
+                : isImage
+                  ? `screenshot-${Date.now()}.${ext}`
+                  : `file-${Date.now()}`
+            const dims = isImage ? await probeImageSize(dataUrl) : {}
+
+            state.pendingAttachments.push({
+              id: `att-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+              fileName,
+              mimeType,
+              contentBase64,
+              sizeBytes: file.size,
+              origin,
+              isImage,
+              previewDataUrl: isImage ? dataUrl : null,
+              width: dims.width,
+              height: dims.height
+            })
+          } catch (err) {
+            state.attachError = err instanceof Error ? err.message : String(err)
+          }
+        }
+        renderAttachments()
+        updateSendButtonState()
+      }
+
+      function renderAttachments() {
+        const items = state.pendingAttachments
+        els.attachStrip.classList.toggle('hidden', items.length === 0)
+        els.attachError.classList.toggle('hidden', !state.attachError)
+        els.attachError.textContent = state.attachError
+
+        els.attachStrip.innerHTML = ''
+        for (const item of items) {
+          const box = document.createElement('div')
+          box.className = 'attach-item'
+          if (item.isImage && item.previewDataUrl) {
+            const img = document.createElement('img')
+            img.className = 'attach-thumb'
+            img.src = item.previewDataUrl
+            img.alt = item.fileName
+            box.appendChild(img)
+          }
+          const info = document.createElement('div')
+          info.className = 'attach-info'
+          const name = document.createElement('span')
+          name.className = 'attach-name'
+          name.textContent = item.isImage ? item.fileName : `📄 ${item.fileName}`
+          const size = document.createElement('span')
+          size.className = 'attach-size'
+          size.textContent = formatBytes(item.sizeBytes)
+          info.appendChild(name)
+          info.appendChild(size)
+          box.appendChild(info)
+
+          const rm = document.createElement('button')
+          rm.className = 'attach-remove'
+          rm.type = 'button'
+          rm.title = '移除附件'
+          rm.textContent = '×'
+          rm.addEventListener('click', () => {
+            state.pendingAttachments = state.pendingAttachments.filter((a) => a.id !== item.id)
+            state.attachError = ''
+            renderAttachments()
+            updateSendButtonState()
+          })
+          box.appendChild(rm)
+          els.attachStrip.appendChild(box)
+        }
+      }
+
+      function updateSendButtonState() {
+        const hasPayload =
+          els.draftInput.value.trim().length > 0 || state.pendingAttachments.length > 0
+        els.btnSend.disabled = state.sending || !hasPayload
+        els.btnAttach.disabled = state.sending
       }
 
       function autoResizeComposer() {
@@ -1074,7 +1350,7 @@
         if (state.pairing) {
           cls += ' busy'
           text = '配对中'
-        } else if (state.sending) {
+        } else if (state.sending || state.externalStreamingText) {
           cls += ' busy'
           text = '回复中'
         } else if (state.syncing) {
@@ -1085,7 +1361,12 @@
           text = '测试中'
         } else if (conn.status === 'connected') {
           cls += ' connected'
-          text = conn.activeProtocol === 'openai-http' ? 'HTTP 在线' : 'WS 在线'
+          text =
+            conn.activeProtocol === 'openai-http'
+              ? 'HTTP 在线'
+              : conn.liveConnected
+                ? 'WS 长连接'
+                : 'WS 在线'
         } else if (conn.status === 'error') {
           cls += ' error'
           text = '连接失败'
@@ -1148,11 +1429,11 @@
 
         els.composer.classList.remove('hidden')
         els.btnClearChat.disabled = state.sending || msgs.length === 0
-        els.btnSend.disabled = state.sending || !els.draftInput.value.trim()
+        updateSendButtonState()
         els.btnSend.classList.toggle('hidden', state.sending)
         els.btnStop.classList.toggle('hidden', !state.sending)
 
-        if (msgs.length === 0 && !state.sending) {
+        if (msgs.length === 0 && !state.sending && !state.externalStreamingText) {
           els.messages.innerHTML = `
             <div class="empty">
               <div class="empty-title">开始和 OpenClaw 对话</div>
@@ -1171,7 +1452,34 @@
           bubble.className = 'msg-bubble'
 
           if (msg.role === 'user') {
-            bubble.textContent = msg.content
+            const atts = Array.isArray(msg.attachments) ? msg.attachments : []
+            if (atts.length > 0) {
+              const attWrap = document.createElement('div')
+              attWrap.className = msg.content ? 'msg-attachments' : 'msg-attachments only'
+              const localPreviews = state.sentThumbnails.get(msg.id) || []
+              atts.forEach((att, idx) => {
+                const preview = localPreviews[idx]
+                if (att.isImage && preview) {
+                  const img = document.createElement('img')
+                  img.className = 'msg-thumb'
+                  img.src = preview
+                  img.alt = att.fileName
+                  attWrap.appendChild(img)
+                } else {
+                  const chip = document.createElement('span')
+                  chip.className = 'msg-file-chip'
+                  chip.textContent = `${att.isImage ? '🖼' : '📄'} ${att.fileName} · ${formatBytes(att.sizeBytes)}`
+                  attWrap.appendChild(chip)
+                }
+              })
+              bubble.appendChild(attWrap)
+            }
+            if (msg.content) {
+              const textEl = document.createElement('div')
+              textEl.className = 'msg-user-text'
+              textEl.textContent = msg.content
+              bubble.appendChild(textEl)
+            }
           } else {
             const head = document.createElement('div')
             head.className = 'msg-head'
@@ -1201,7 +1509,8 @@
           frag.appendChild(row)
         }
 
-        if (state.sending) {
+        const liveText = state.sending ? state.streamingText : state.externalStreamingText
+        if (state.sending || state.externalStreamingText) {
           const row = document.createElement('div')
           row.className = 'msg-row assistant'
           const bubble = document.createElement('div')
@@ -1212,9 +1521,9 @@
             </div>
           `
           const body = document.createElement('div')
-          if (state.streamingText) {
+          if (liveText) {
             body.className = 'md'
-            body.innerHTML = renderMarkdown(state.streamingText)
+            body.innerHTML = renderMarkdown(liveText)
           } else {
             body.className = 'typing-dots'
             body.textContent = '正在思考并等待云端 OpenClaw 回复...'
@@ -1265,6 +1574,7 @@
         renderStatus()
         renderSessions()
         renderMessages(forceScroll)
+        renderAttachments()
         renderSettings()
       }
 
@@ -1309,6 +1619,7 @@
       async function selectSession(sessionKey) {
         if (state.syncing || state.sending) return
         state.syncing = true
+        state.externalStreamingText = ''
         renderStatus()
         renderSessions()
         try {
@@ -1329,19 +1640,45 @@
 
       async function sendMessage() {
         const text = els.draftInput.value.trim()
-        if (!text || state.sending) return
+        const pending = state.pendingAttachments.slice()
+        if ((!text && pending.length === 0) || state.sending) return
+
+        const payloadAttachments = pending.map((item) => ({
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          contentBase64: item.contentBase64,
+          sizeBytes: item.sizeBytes,
+          origin: item.origin,
+          ...(item.width ? { width: item.width } : {}),
+          ...(item.height ? { height: item.height } : {})
+        }))
+        const previewUrls = pending.map((item) => item.previewDataUrl)
+
         state.sending = true
         state.streamingText = ''
+        state.externalStreamingText = ''
         state.notice = null
+        state.attachError = ''
+        state.pendingAttachments = []
         els.draftInput.value = ''
         autoResizeComposer()
         renderAll(true)
+
         try {
           const snapshot = await orca.plugin.request(
             'clawca.sendMessage',
-            { text },
+            {
+              text,
+              ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {})
+            },
             { timeoutMs: 120_000 }
           )
+          if (previewUrls.some(Boolean)) {
+            const lastUser = [...snapshot.messages].reverse().find((m) => m.role === 'user')
+            if (lastUser) {
+              state.sentThumbnails.set(lastUser.id, previewUrls)
+            }
+          }
           state.snapshot = snapshot
         } catch (err) {
           state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
@@ -1454,9 +1791,71 @@
       els.btnSyncHistory.addEventListener('click', () => void syncHistory())
       els.sessionSelect.addEventListener('change', (e) => void selectSession(e.target.value))
 
+      els.btnAttach.addEventListener('click', () => els.filePicker.click())
+      els.filePicker.addEventListener('change', (e) => {
+        const input = e.target
+        if (input.files && input.files.length > 0) {
+          void addFiles(input.files, 'file')
+          input.value = ''
+        }
+      })
+
+      // Ctrl+V paste images or files directly into chat
+      document.addEventListener('paste', (e) => {
+        if (state.tab !== 'chat' || !state.snapshot.config.serverUrl) return
+        const dt = e.clipboardData
+        if (!dt) return
+        const files = []
+        if (dt.items && dt.items.length > 0) {
+          for (const item of dt.items) {
+            if (item.kind === 'file') {
+              const f = item.getAsFile()
+              if (f) files.push(f)
+            }
+          }
+        } else if (dt.files && dt.files.length > 0) {
+          files.push(...Array.from(dt.files))
+        }
+        if (files.length > 0) {
+          e.preventDefault()
+          void addFiles(files, 'paste')
+        }
+      })
+
+      // Drag and drop images/files onto chat view
+      let dragDepth = 0
+      els.viewChat.addEventListener('dragenter', (e) => {
+        if (!state.snapshot.config.serverUrl) return
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault()
+          dragDepth += 1
+          els.viewChat.classList.add('drag-over')
+        }
+      })
+      els.viewChat.addEventListener('dragover', (e) => {
+        if (!state.snapshot.config.serverUrl) return
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault()
+        }
+      })
+      els.viewChat.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1)
+        if (dragDepth === 0) els.viewChat.classList.remove('drag-over')
+      })
+      els.viewChat.addEventListener('drop', (e) => {
+        dragDepth = 0
+        els.viewChat.classList.remove('drag-over')
+        if (!state.snapshot.config.serverUrl) return
+        const files = e.dataTransfer?.files
+        if (files && files.length > 0) {
+          e.preventDefault()
+          void addFiles(files, 'file')
+        }
+      })
+
       els.draftInput.addEventListener('input', () => {
         autoResizeComposer()
-        els.btnSend.disabled = state.sending || !els.draftInput.value.trim()
+        updateSendButtonState()
       })
 
       // Enter sends directly; Shift+Enter inserts a newline (IME safe!).
@@ -1471,6 +1870,7 @@
       els.btnStop.addEventListener('click', () => void stopGeneration())
       els.btnClearChat.addEventListener('click', async () => {
         const snapshot = await orca.plugin.request('clawca.clearChat')
+        state.sentThumbnails.clear()
         state.snapshot = snapshot
         renderAll(false)
       })
@@ -1513,9 +1913,15 @@
         renderAll(false)
       })
 
-      orca.plugin.on('clawca.stream', ({ text }) => {
+      orca.plugin.on('clawca.stream', ({ text, external }) => {
+        if (external && !state.sending) {
+          state.externalStreamingText = text || ''
+          renderStatus()
+          renderMessages(false)
+          return
+        }
         if (state.sending) {
-          state.streamingText = text
+          state.streamingText = text || ''
           renderMessages(false)
         }
       })

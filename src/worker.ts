@@ -823,7 +823,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         } finally {
           localSendInFlight = false
           if (trackedRunId) {
-            setTimeout(() => activeLocalRunIds.delete(trackedRunId!), 5000)
+            const idToClear = trackedRunId
+            const cleanupTimer = setTimeout(() => activeLocalRunIds.delete(idToClear), 5000)
+            if (typeof cleanupTimer === 'object' && cleanupTimer && 'unref' in cleanupTimer) {
+              ;(cleanupTimer as { unref: () => void }).unref()
+            }
           }
         }
       }
