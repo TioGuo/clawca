@@ -126,7 +126,7 @@ function createMockWebSocketClass(
 test('pairs via setup code, reuses one persistent WS, sends image attachments, and receives live push', async () => {
   const seenAuths: Record<string, unknown>[] = []
   let lastChatAttachments: unknown = null
-  let persistentHandle: MockSocketHandle | null = null
+  const socket: { current?: MockSocketHandle } = {}
   let workHistory = [
     { id: 'h1', role: 'user', content: '昨天做到哪了？', timestamp: 1000 },
     {
@@ -245,7 +245,7 @@ test('pairs via setup code, reuses one persistent WS, sends image attachments, a
     },
     (handle, idx) => {
       if (idx === 2) {
-        persistentHandle = handle
+        socket.current = handle
       }
     }
   )
@@ -316,6 +316,7 @@ test('pairs via setup code, reuses one persistent WS, sends image attachments, a
   assert.deepEqual(seenAuths, [{ bootstrapToken: 'boot-xyz' }, { deviceToken: 'dev-tok-999' }])
 
   // Simulate an external live message pushed from phone/web on the persistent socket!
+  const persistentHandle = socket.current
   assert.ok(persistentHandle)
   workHistory = [
     ...workHistory,

@@ -6,7 +6,7 @@ export type GodMode = 'off' | 'approve' | 'auto'
 export type AgentWatchState = 'done' | 'blocked' | 'waiting'
 export type ManagedAgentState = 'working' | 'blocked' | 'waiting' | 'done' | 'closed'
 
-export interface ManagedAgentRecord {
+export type ManagedAgentRecord = {
   terminalId: string
   workspaceId: string | null
   projectId: string | null
@@ -23,7 +23,7 @@ export interface ManagedAgentRecord {
   lastReportedStateAt?: number | null
 }
 
-export interface PendingGodAction {
+export type PendingGodAction = {
   id: string
   action: string
   summary: string
@@ -32,13 +32,13 @@ export interface PendingGodAction {
   createdAt: number
 }
 
-export interface TeamState {
+export type TeamState = {
   godMode: GodMode
   agents: ManagedAgentRecord[]
   pendingActions: PendingGodAction[]
 }
 
-export interface ClawcaConfigView {
+export type ClawcaConfigView = {
   serverUrl: string
   protocol: OpenClawProtocol
   sessionKey: string
@@ -49,7 +49,7 @@ export interface ClawcaConfigView {
   deviceIdShort: string | null
 }
 
-export interface ClawcaConfigPatch {
+export type ClawcaConfigPatch = {
   serverUrl?: string
   protocol?: OpenClawProtocol
   sessionKey?: string
@@ -59,7 +59,7 @@ export interface ClawcaConfigPatch {
   token?: string
 }
 
-export interface ConnectionState {
+export type ConnectionState = {
   status: 'unconfigured' | 'idle' | 'connected' | 'error'
   activeProtocol: ActiveProtocol
   liveConnected?: boolean
@@ -68,7 +68,7 @@ export interface ConnectionState {
   checkedAt: number | null
 }
 
-export interface ChatAttachmentInput {
+export type ChatAttachmentInput = {
   fileName: string
   mimeType: string
   contentBase64: string
@@ -78,19 +78,19 @@ export interface ChatAttachmentInput {
   height?: number
 }
 
-export interface ChatAttachmentMeta {
+export type ChatAttachmentMeta = {
   fileName: string
   mimeType: string
   sizeBytes: number
   isImage: boolean
 }
 
-export interface OrcaTerminalSummary {
+export type OrcaTerminalSummary = {
   id: string
   title: string
 }
 
-export interface OrcaWorkspaceContext {
+export type OrcaWorkspaceContext = {
   workspaceId: string | null
   project: string | null
   displayName: string
@@ -101,24 +101,24 @@ export interface OrcaWorkspaceContext {
   terminals: OrcaTerminalSummary[]
 }
 
-export interface ChatWorkspaceMeta {
+export type ChatWorkspaceMeta = {
   project: string | null
   displayName: string
   branch: string | null
 }
 
-export interface ChatTerminalMeta {
+export type ChatTerminalMeta = {
   title: string
   lineCount: number
 }
 
-export interface HistoryMeta {
+export type HistoryMeta = {
   hasMore: boolean
   nextOffset: number | null
   totalMessages: number | null
 }
 
-export interface ChatMessage {
+export type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
   content: string
@@ -130,14 +130,14 @@ export interface ChatMessage {
   error?: boolean
 }
 
-export interface OpenClawSessionSummary {
+export type OpenClawSessionSummary = {
   key: string
   title: string
   updatedAt: number | null
   preview?: string
 }
 
-export interface ClawcaSnapshot {
+export type ClawcaSnapshot = {
   config: ClawcaConfigView
   connection: ConnectionState
   messages: ChatMessage[]
