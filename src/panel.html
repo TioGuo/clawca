@@ -520,6 +520,22 @@
         white-space: nowrap;
       }
 
+      #btnContext {
+        min-width: 0;
+        max-width: min(100%, 19em);
+      }
+
+      .ctx-name, .ctx-branch {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ctx-branch {
+        flex: none;
+        max-width: 48%;
+      }
+
       .ctx-toggle:hover:not(:disabled) {
         background: var(--accent);
         color: var(--fg);
@@ -804,6 +820,7 @@
         gap: 5px;
         min-width: 0;
         flex-wrap: wrap;
+        max-width: 100%;
       }
 
       .hint {
@@ -815,6 +832,7 @@
       }
 
       .composer-btns {
+        margin-left: auto;
         display: flex;
         align-items: center;
         gap: 6px;
@@ -1661,8 +1679,16 @@
           return
         }
 
-        const label = formatWorkspaceLabel(ws)
-        els.btnContext.textContent = active ? `✓ ${label}` : `📁 ${label}`
+        const name = document.createElement('span')
+        name.className = 'ctx-name'
+        name.textContent = ws.project || ws.displayName || '工作区'
+        els.btnContext.replaceChildren(active ? '✓' : '📁', name)
+        if (ws.branch) {
+          const branch = document.createElement('span')
+          branch.className = 'ctx-branch'
+          branch.textContent = '· ' + ws.branch
+          els.btnContext.appendChild(branch)
+        }
         const detailLines = [
           active ? '已开启：发送消息时自动带入以下 Orca 上下文（点击关闭）' : '点击开启：发送消息时自动带入以下 Orca 上下文',
           ws.project ? `项目：${ws.project}` : `工作区：${ws.displayName}`,
