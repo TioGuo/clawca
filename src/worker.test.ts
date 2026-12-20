@@ -918,3 +918,21 @@ test('auto mode never resends an accepted or uncertain turn via another protocol
   assert.equal(httpCount, 1)
   assert.equal(wsCount, 1)
 })
+
+test('new sessions retain local names and pins without sending a chat turn', async () => {
+  const worker = await mountWorker({ default: createWorkerActivator(), deactivate }, {
+    host: mockHost({ settings: { protocol: 'openai-http', serverUrl: 'https://one.test',
+      sessionKey: 'agent:dev:main' } })
+  })
+  const created = await worker.request('clawca.editSession', { create: true, title: 'New' })
+  assert.match(created.config.sessionKey, /^agent:dev:clawca-/)
+  assert.deepEqual(created.messages, [])
+  const edited = await worker.request('clawca.editSession', { title: 'Dev', pinned: true })
+  assert.equal(edited.sessions[0].localTitle, 'Dev')
+  assert.equal(edited.sessions[0].pinned, true)
+  const back = await worker.request('clawca.selectSession', { sessionKey: 'agent:dev:main' })
+  assert.equal(back.sessions[0].key, created.config.sessionKey)
+  const other = await worker.request('clawca.saveConfig', { serverUrl: 'https://two.test' })
+  assert.deepEqual(other.sessions, [])
+  await worker.deactivate()
+})

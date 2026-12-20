@@ -137,6 +137,8 @@ export type OpenClawSessionSummary = {
   title: string
   updatedAt: number | null
   preview?: string
+  pinned?: boolean
+  localTitle?: string
 }
 
 export type ClawcaSnapshot = {
@@ -157,6 +159,10 @@ declare module 'orca' {
     'clawca.clearToken': { output: ClawcaSnapshot }
     'clawca.testConnection': { output: ConnectionState }
     'clawca.listSessions': { output: ClawcaSnapshot }
+    'clawca.editSession': {
+      input: { create?: boolean; title?: string; pinned?: boolean }
+      output: ClawcaSnapshot
+    }
     'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
     'clawca.syncHistory': { output: ClawcaSnapshot }
     'clawca.loadMoreHistory': { output: ClawcaSnapshot }

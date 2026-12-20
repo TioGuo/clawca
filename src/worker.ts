@@ -293,7 +293,16 @@ async function saveSessions(
   scope: ChatScope,
   sessions: OpenClawSessionSummary[]
 ): Promise<OpenClawSessionSummary[]> {
-  const trimmed = sessions.slice(0, 50)
+  const previous = await readSessions(orca, scope)
+  const byKey = new Map(previous.map(item => [item.key, item]))
+  for (const item of sessions) {
+    const saved = byKey.get(item.key)
+    byKey.set(item.key, { ...saved, ...item })
+  }
+  const trimmed = [...byKey.values()]
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) ||
+      (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, 50)
   await orca.storage.set(scopedKey(SESSIONS_KEY, scope), trimmed)
   return trimmed
 }
@@ -952,8 +961,44 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return snapshot
     })
 
+    orca.panels.handle('clawca.editSession', async ({ create, title, pinned }) => {
+      const { view } = await readConfig(orca)
+      if (!view.serverUrl) throw new Error('请先配置服务器')
+      const agent = /^agent:([^:]+):/.exec(view.sessionKey)?.[1] || 'main'
+      const key = create ? `agent:${agent}:${makeMessageId('clawca')}` : view.sessionKey
+      const sessions = await readSessions(orca, view)
+      const fallback = (id: string) => ({
+        key: id, title: id === 'agent:main:main' ? '主会话' : id, updatedAt: Date.now()
+      })
+      const current = sessions.find(item => item.key === key) || fallback(key)
+      const updates: OpenClawSessionSummary[] = []
+      if (create && !sessions.some(item => item.key === view.sessionKey)) {
+        updates.push(fallback(view.sessionKey))
+      }
+      updates.push({
+        ...current,
+        ...(typeof title === 'string' ? { localTitle: title.trim().slice(0, 60) } : {}),
+        ...(typeof pinned === 'boolean' ? { pinned } : {}),
+        updatedAt: Date.now()
+      })
+      const saved = await saveSessions(orca, view, updates)
+      if (!saved.some(item => item.key === key)) throw new Error('会话列表已满，请先取消部分置顶')
+      if (create) {
+        activeSessionKey = key
+        await orca.settings.set('sessionKey', key)
+      }
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
     orca.panels.handle('clawca.selectSession', async ({ sessionKey }, { signal }) => {
       const targetKey = sessionKey.trim() || 'agent:main:main'
+      const { view } = await readConfig(orca)
+      const sessions = await readSessions(orca, view)
+      if (!sessions.some(item => item.key === view.sessionKey)) {
+        await saveSessions(orca, view, [{ key: view.sessionKey, title: view.sessionKey, updatedAt: Date.now() }])
+      }
       activeSessionKey = targetKey
       await orca.settings.set('sessionKey', targetKey)
       return await syncCloudSessionsAndHistory(signal, targetKey)
