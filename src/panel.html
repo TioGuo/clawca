@@ -1756,6 +1756,10 @@
           state.pendingAttachments.length > 0 ||
           Boolean(hasTerminal)
         els.btnSend.disabled = state.sending || state.syncing || !hasPayload
+        if (failedTurns.get(composerKey)?.restored && !hasPayload) {
+          failedTurns.delete(composerKey)
+          $('retryBar').classList.add('hidden')
+        }
         els.btnAttach.disabled = state.sending
         renderWorkspaceToggle()
         renderTerminalToggle()
@@ -2145,7 +2149,8 @@
 
       function renderTeam() {
         const team = state.snapshot.team || { godMode: 'approve', agents: [], pendingActions: [] }
-        const pending = Array.isArray(team.pendingActions) ? team.pendingActions : []
+        const pending = team.godMode === 'approve' && Array.isArray(team.pendingActions)
+          ? team.pendingActions : []
         const agents = Array.isArray(team.agents) ? team.agents : []
         const activeCount = agents.filter((a) => a.state !== 'closed').length
 
@@ -2275,6 +2280,7 @@
         drafts.delete(key)
         els.draftInput.value = draft?.text || ''
         state.pendingAttachments = draft?.files || []
+        $('sessionEditor').classList.add('hidden')
         state.includeTerminalOutput = false
         state.attachError = ''
         state.externalStreamingText = ''
@@ -2292,7 +2298,7 @@
             : '未确认送达，请先核对历史再重试。'
           $('retrySend').classList.toggle('hidden', retry.terminal)
           $('retrySend').textContent = retry.restored ? '重试' : '重试原消息'
-          $('retrySend').title = retry.text || '重发附件'
+          $('retrySend').title = retry.restored ? '发送当前输入框的内容' : retry.text || '重发附件'
         }
         renderStatus()
         renderSessions()
