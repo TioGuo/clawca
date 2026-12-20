@@ -2,6 +2,41 @@
 
 export type OpenClawProtocol = 'auto' | 'gateway-ws' | 'openai-http'
 export type ActiveProtocol = 'gateway-ws' | 'openai-http' | null
+export type GodMode = 'off' | 'approve' | 'auto'
+export type AgentWatchState = 'done' | 'blocked' | 'waiting'
+export type ManagedAgentState = 'working' | 'blocked' | 'waiting' | 'done' | 'closed'
+
+export interface ManagedAgentRecord {
+  terminalId: string
+  workspaceId: string | null
+  projectId: string | null
+  projectName: string | null
+  workspaceName: string | null
+  agent: string
+  promptPreview: string
+  state: ManagedAgentState
+  subscribed: boolean
+  watchStates: AgentWatchState[]
+  sessionKey: string
+  createdAt: number
+  updatedAt: number
+  lastReportedStateAt?: number | null
+}
+
+export interface PendingGodAction {
+  id: string
+  action: string
+  summary: string
+  commandJson: string
+  sessionKey: string
+  createdAt: number
+}
+
+export interface TeamState {
+  godMode: GodMode
+  agents: ManagedAgentRecord[]
+  pendingActions: PendingGodAction[]
+}
 
 export interface ClawcaConfigView {
   serverUrl: string
@@ -109,6 +144,7 @@ export interface ClawcaSnapshot {
   sessions: OpenClawSessionSummary[]
   workspace: OrcaWorkspaceContext | null
   history: HistoryMeta
+  team: TeamState
 }
 
 declare module 'orca' {
@@ -123,6 +159,15 @@ declare module 'orca' {
     'clawca.syncHistory': { output: ClawcaSnapshot }
     'clawca.loadMoreHistory': { output: ClawcaSnapshot }
     'clawca.refreshWorkspace': { output: OrcaWorkspaceContext | null }
+    'clawca.setGodMode': { input: { mode: GodMode }; output: ClawcaSnapshot }
+    'clawca.approveAction': { input: { actionId: string }; output: ClawcaSnapshot }
+    'clawca.rejectAction': { input: { actionId: string }; output: ClawcaSnapshot }
+    'clawca.toggleAgentSubscription': {
+      input: { terminalId: string; subscribed: boolean }
+      output: ClawcaSnapshot
+    }
+    'clawca.closeAgent': { input: { terminalId: string }; output: ClawcaSnapshot }
+    'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {
         text: string

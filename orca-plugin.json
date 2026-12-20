@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "clawca",
   "name": "Clawca",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Chat with your cloud OpenClaw inside Orca. Where claws meet fins. — Clawca by youtiaostudio",
   "author": {
     "name": "youtiaostudio",
@@ -47,6 +47,9 @@
     "events": [
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "statusBarItems": [
@@ -109,6 +112,23 @@
         "default": 60,
         "minimum": 5,
         "maximum": 120
+      },
+      {
+        "key": "godMode",
+        "title": "OpenClaw 军团指挥模式",
+        "description": "控制云端 OpenClaw 是否可在 Orca 中创建、关闭和订阅智能体",
+        "type": "string",
+        "default": "approve",
+        "enum": [
+          "off",
+          "approve",
+          "auto"
+        ],
+        "enumLabels": [
+          "关闭（仅聊天）",
+          "审批执行（每条指令由我确认）",
+          "全自动 God 模式（自动执行并回传结果）"
+        ]
       }
     ]
   },
@@ -126,7 +146,19 @@
       "kind": "workspace:read"
     },
     {
+      "kind": "workspace:create"
+    },
+    {
       "kind": "terminal:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     }
   ]
 }
