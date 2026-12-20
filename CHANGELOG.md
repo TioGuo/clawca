@@ -7,7 +7,22 @@
 ## [Unreleased]
 
 ### Planned
-- 面板顶部「+ 新建会话」按钮与失败消息一键重试
+- 接入 OpenClaw 原生 `node` 角色实现离线/无弹窗手机端直控
+- 面板内「+ 新建会话」与失败消息一键重试
+
+---
+
+## [0.7.0] - 2026-12-20
+
+### Added
+- **OpenClaw 军团总指挥（Agent Team / God Mode）**（[`src/god-protocol.ts`](./src/god-protocol.ts)、[`src/team-runtime.ts`](./src/team-runtime.ts)、[`src/worker.ts`](./src/worker.ts)）：
+  - 支持云端 OpenClaw 通过 ` ```clawca ` 指令块在本机 Orca 项目中 **创建智能体**（`spawn_agent`，支持在现有工作区启动 `agent.launch` 或新建独立分支/Worktree `workspace.create`）、**关闭智能体**（`close_agent` → `terminal.close`）、**查询项目/军团状态**（`list_projects` / `list_agents`）以及 **按需读取终端输出**（`read_agent`）
+  - **默认静默 + 按需订阅机制**：OpenClaw 创建的智能体默认 `subscribe: false`，完成后**不会**自动打扰 OpenClaw；仅当 OpenClaw 显式调用 `subscribe_agent`（或 `spawn_agent` 传 `subscribe: true`，或用户在「军团」面板手动点亮 `🔔 已订阅`）时，才在监听到 `agent.status.changed`（`done` / `blocked` / `waiting`）后自动把终端最新输出回传给 OpenClaw
+  - 提供三档指挥模式：**关闭** / **审批执行（默认）** / **全自动 God 模式**，并内置连续自动执行步数上限保护
+- **新增「军团」面板页与内联审批条**（[`src/panel.html`](./src/panel.html)）：
+  - 支持一键 **「同步项目与指挥协议给 OpenClaw」**、审批/拒绝待执行指令、查看每个智能体的实时状态、一键切换 `🔔 已订阅` / `🔕 静默` 以及一键关闭智能体
+- `orca-plugin.json` 升级至 `0.7.0`，新增 `workspace:create`、`agent:read`、`agent:launch`、`terminal:send` 权限与 `agent.status.changed` 事件订阅
+- 新增 [`src/worker.test.ts`](./src/worker.test.ts) God 模式全链路回归测试（验证创建、默认静默不回传、订阅后自动回报以及自动关闭，5/5 通过）
 
 ---
 

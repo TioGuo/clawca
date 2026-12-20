@@ -91,13 +91,15 @@ Clawca/
 ├── orca-plugin.json          # Orca 插件清单（v2, trusted-worker + html 聊天面板）
 ├── tsconfig.json             # 继承 .orca/types/tsconfig.json（由 orca plugin types 生成）
 ├── src/
-│   ├── protocol.ts           # Panel <-> Worker 强类型契约（含附件与长连接状态）
+│   ├── protocol.ts           # Panel <-> Worker 强类型契约（含附件、上下文、长连接与军团状态）
 │   ├── setup-code.ts         # OpenClaw 设置码解码与 Ed25519 设备身份签名
 │   ├── gateway-session.ts    # 常驻 OpenClaw Gateway WebSocket 长连接与断线重连
-│   ├── openclaw-client.ts    # 云端 OpenClaw Gateway WS（配对/历史/附件/流式/中断）与 OpenAI HTTP 客户端
-│   ├── worker.ts             # Orca trusted-worker（常驻长连接、实时推送同步、钥匙串、状态栏）
-│   ├── panel.html            # Orca 侧边栏全高度聊天面板（Enter 发送、Ctrl+V 粘贴截图/文件、历史切换）
-│   └── worker.test.ts        # Worker 单元测试（设置码配对、长连接复用、附件发送、外部推送与 HTTP 回退）
+│   ├── god-protocol.ts       # OpenClaw God 指挥指令解析与协议简报生成
+│   ├── team-runtime.ts       # Agent Team 注册表、项目内创建/关闭智能体与按需订阅逻辑
+│   ├── openclaw-client.ts    # 云端 OpenClaw Gateway WS（配对/历史分页/附件/流式/中断）与 HTTP 客户端
+│   ├── worker.ts             # Orca trusted-worker（常驻长连接、实时推送、军团编排、钥匙串、状态栏）
+│   ├── panel.html            # Orca 侧边栏面板（对话 / 军团 / 配置、Enter 发送、附件、搜索、审批）
+│   └── worker.test.ts        # Worker 单元测试（配对、长连接、附件、上下文、终端、分页与 God 军团）
 ├── assets/
 │   └── brand/
 │       ├── clawca/           # Clawca 主视觉（svg / png / web / cover）
