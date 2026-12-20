@@ -9,8 +9,16 @@
 <h3 align="center">Where claws meet fins. · 当龙虾钳遇见虎鲸鳍。</h3>
 
 <p align="center">
-  <strong>Clawca（爪卡）</strong> —— 把 <strong>OpenClaw</strong> 接入 <strong>Orca</strong> 的桥接与集成项目<br />
-  <sub>Clawca by youtiaostudio 🦞🐋</sub>
+  <strong>Clawca（爪卡）</strong> —— 把 <strong>OpenClaw</strong> 接入 <strong>Orca</strong> 的桥接与集成项目
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/youtiaostudio/youtiaostudio-dark-bg.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/youtiaostudio/youtiaostudio.svg" />
+    <img alt="youtiaostudio" src="./assets/brand/youtiaostudio/youtiaostudio.svg" width="160" />
+  </picture><br />
+  <sub><strong>Clawca by youtiaostudio 🦞🐋</strong></sub>
 </p>
 
 <p align="center">
@@ -49,11 +57,10 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
      ```
    > 首次加载时 Orca 会提示权限确认（`storage:own`、`secrets:own`、`settings:own`），确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
 2. **打开 Clawca 侧边栏面板**：点击 Orca 右侧活动栏的 **Clawca 鲸钳图标**（或运行 `orca plugin open local.clawca --panel chat`）。
-3. **填写云端 OpenClaw 连接信息**：
-   - **OpenClaw 地址**：如 `https://openclaw.example.com`、`wss://...` 或 `http://<云主机IP>:18789`
-   - **Gateway Token**：通过系统钥匙串（`secrets:own`）加密保存，不落明文
-   - **连接协议**：默认「自动检测」，优先使用 **OpenClaw Gateway WebSocket**（支持流式回复），失败自动回退 **OpenAI 兼容 HTTP**（`/v1/chat/completions`）
-4. 点击 **「保存并测试连接」** → 切到 **「对话」** 页即可直接与云端 OpenClaw 聊天。
+3. **连接云端 OpenClaw**（二选一）：
+   - **设置码一键配对（推荐）**：在云端 OpenClaw 打开 **「设置 → 设备 → 连接设备 → 复制设置码」**，粘贴到 Clawca 的 **「设置码一键连接」** 输入框并点 **「使用设置码连接」**（自动完成 Ed25519 设备配对并在系统钥匙串加密保存设备凭据）。
+   - **手动配置**：展开 **「手动填写地址 / Token / 协议」**，填写 `https://...` / `wss://...` 与 Gateway Token（支持自动检测 Gateway WebSocket 与 OpenAI 兼容 HTTP）。
+4. 看到绿色 **「连接成功」** 后点 **「开始对话」** 即可直接与云端 OpenClaw 聊天。
 
 ---
 
@@ -103,17 +110,3 @@ Clawca 品牌采用 **虎鲸黑 / 深海蓝、海洋蓝、龙虾红** 三色体�
 
 1. **小功能即提交**：每完成一个独立小功能、修复或文档模块，立即做一次语义化 `git commit`。
 2. **版本即发布**：每完成一个版本里程碑，更新 `CHANGELOG.md`，推送到 GitHub 仓库并发布对应的 GitHub Release。
-
----
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/youtiaostudio/youtiaostudio-dark-bg.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/youtiaostudio/youtiaostudio.svg" />
-    <img alt="youtiaostudio" src="./assets/brand/youtiaostudio/youtiaostudio.svg" width="180" />
-  </picture>
-</p>
-
-<p align="center">
-  <strong>Clawca by youtiaostudio 🦞🐋</strong>
-</p>
