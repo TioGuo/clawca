@@ -42,7 +42,7 @@ Clawca 的目标是在两者之间建立稳定、可控、低心智负担的连�
 
 ---
 
-## 快速上手（`v0.2.0`：在 Orca 里和云端 OpenClaw 对话）
+## 快速上手
 
 Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步骤、零第三方依赖）：
 
@@ -55,14 +55,21 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
      ```bash
      orca plugin dev load .
      ```
-   > 首次加载时 Orca 会提示权限确认（`storage:own`、`secrets:own`、`settings:own`），确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
-2. **打开 Clawca 侧边栏面板**：点击 Orca 右侧活动栏的 **Clawca 鲸钳图标**（或运行 `orca plugin open local.clawca --panel chat`）。
+   > 首次加载时请检查 Orca 列出的插件存储、钥匙串、设置、工作区、终端和智能体权限。确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
+2. **打开 Clawca 侧边栏面板**：点击 Orca 右侧活动栏的 **Clawca 鲸钳图标**（或运行 `orca plugin open tioguo.clawca --panel chat`）。
 3. **连接云端 OpenClaw**（二选一）：
    - **设置码一键配对（推荐）**：在云端 OpenClaw 打开 **「设置 → 设备 → 连接设备 → 复制设置码」**，粘贴到 Clawca 的 **「设置码一键连接」** 输入框并点 **「使用设置码连接」**（自动完成 Ed25519 设备配对并在系统钥匙串加密保存设备凭据）。
    - **手动配置**：展开 **「手动填写地址 / Token / 协议」**，填写 `https://...` / `wss://...` 与 Gateway Token（支持自动检测 Gateway WebSocket 与 OpenAI 兼容 HTTP）。
 4. 看到绿色 **「连接成功」** 后点 **「开始对话」** 即可直接与云端 OpenClaw 聊天。
 
 ---
+
+## 军团与会话
+
+- 在「军团」中选择「审批执行」或「全自动 God」。项目名需精确匹配，多个工作区时请指定 `workspaceId`。军团只能管理本服务器、本会话创建的智能体。
+- 「紧急停止」清除待审批项并暂停指令与订阅回传。现有终端继续运行，重新启用后已有订阅恢复。
+- 升级到 v0.7.1 后，旧版本地缓存和军团记录缺少可靠归属，不会自动载入。网关历史可以重新同步。更换服务地址会清除原连接凭据。
+- 消息提交后遇到超时，请先核对云端历史，避免重复下发任务。
 
 ## 核心规划方向
 
