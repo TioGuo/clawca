@@ -3,18 +3,18 @@
 > **Where claws meet fins. / 当龙虾钳遇见虎鲸鳍。**  
 > **Clawca by youtiaostudio 🦞🐋**
 
-本文档梳理 **OpenClaw** 与 **Orca** 的能力边界、已落地的 `v0.2.0` 插件架构以及后续演进路线。
+本文档梳理 **OpenClaw** 与 **Orca** 的能力边界、当前插件架构以及后续演进路线。
 
 ---
 
-## 0. 已落地实现（`v0.6.0`）
+## 0. 已落地实现（`v0.8.0`）
 
-`v0.6.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
+`v0.8.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
 - **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
 - **常驻长连接与认证层（`src/gateway-session.ts` + `src/worker.ts` + `src/openclaw-client.ts` + `src/setup-code.ts`）**：
-  - 使用 Orca 最小只读权限集：`storage:own`、`secrets:own`、`settings:own`、`workspace:read`、`terminal:read`（仅只读工作区与终端输出，无写入或终端执行权限）。
+  - 插件使用 `storage:own`、`secrets:own`、`settings:own` 保存状态，通过 `workspace:read`、`terminal:read`、`agent:read` 获取上下文。军团使用 `workspace:create`、`agent:launch` 与 `terminal:send` 创建工作区、启动智能体和关闭所管理的终端。
   - **常驻 WebSocket 长连接（`PersistentGatewayClient`）**：Worker 维护单一持久连接，所有 RPC（`sessions.list`、`chat.history`、`chat.send`、`chat.abort`）零握手延迟复用同一条通道；断线自动指数退避重连，并实时接收来自手机/网页等外部通道推送到当前会话的流式与最终消息。
   - **OpenClaw 设置码一键配对**：解码 Base64URL / `oc-pair://`、`Ed25519` 设备密钥挑战签名、`bootstrapToken` 换取长期 `deviceToken` 并存入系统钥匙串。
   - **多模态附件与双协议回退**：Gateway WS 原生封装 `attachments`（图片/文件 base64、MIME、宽高、来源），OpenAI HTTP 模式同步支持 `image_url` 与文本附件。
@@ -115,3 +115,9 @@ flowchart LR
 消息和历史游标按服务地址与会话键分开缓存，会话列表按服务地址缓存。旧版无归属记录不参与读取。后台订阅回复写回创建智能体的会话。军团按服务地址、会话键和终端 ID 校验归属，无法唯一定位项目和工作区时拒绝启动。
 
 面板紧急停止会清空待审批指令并暂停回传。已提交给宿主的操作与已发出的请求无法撤回。自动模式仅在 WebSocket 消息提交前允许回退到 HTTP。Worker 在内存中保留最近 256 个运行 ID 以过滤重复的结束事件，重启后重新计数。
+
+## v0.8.0 的会话管理与重试
+
+`clawca.editSession` 沿用当前智能体的命名空间，为新会话生成独立键。新建、改名和置顶均无需发送聊天消息。同步网关列表时按键合并本地标签，优先保留置顶项，列表最多 50 项。HTTP 使用本地会话历史构造请求。
+
+面板按服务器和会话在内存中暂存草稿、附件及最近一次失败的输入。重试由用户主动触发。HTTP 上下文排除失败消息，军团反馈失败会单独显示，防止误重发已成功的用户消息。
