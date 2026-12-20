@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "clawca",
   "name": "Clawca",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Chat with your cloud OpenClaw inside Orca. Where claws meet fins. — Clawca by youtiaostudio",
   "author": {
     "name": "youtiaostudio",
@@ -42,6 +42,11 @@
         "id": "clawca.ping",
         "title": "Clawca: Test Cloud OpenClaw Connection",
         "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ],
     "statusBarItems": [
@@ -116,6 +121,9 @@
     },
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
     }
   ]
 }

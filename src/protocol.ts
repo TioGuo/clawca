@@ -50,6 +50,22 @@ export interface ChatAttachmentMeta {
   isImage: boolean
 }
 
+export interface OrcaWorkspaceContext {
+  workspaceId: string | null
+  project: string | null
+  displayName: string
+  branch: string | null
+  path: string | null
+  hostId: string | null
+  terminalTitles: string[]
+}
+
+export interface ChatWorkspaceMeta {
+  project: string | null
+  displayName: string
+  branch: string | null
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -57,6 +73,7 @@ export interface ChatMessage {
   createdAt: number
   protocol?: Exclude<ActiveProtocol, null>
   attachments?: ChatAttachmentMeta[]
+  workspaceContext?: ChatWorkspaceMeta
   error?: boolean
 }
 
@@ -72,6 +89,7 @@ export interface ClawcaSnapshot {
   connection: ConnectionState
   messages: ChatMessage[]
   sessions: OpenClawSessionSummary[]
+  workspace: OrcaWorkspaceContext | null
 }
 
 declare module 'orca' {
@@ -84,8 +102,13 @@ declare module 'orca' {
     'clawca.listSessions': { output: ClawcaSnapshot }
     'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
     'clawca.syncHistory': { output: ClawcaSnapshot }
+    'clawca.refreshWorkspace': { output: OrcaWorkspaceContext | null }
     'clawca.sendMessage': {
-      input: { text: string; attachments?: ChatAttachmentInput[] }
+      input: {
+        text: string
+        attachments?: ChatAttachmentInput[]
+        includeWorkspaceContext?: boolean
+      }
       output: ClawcaSnapshot
     }
     'clawca.abortChat': { output: { ok: boolean } }

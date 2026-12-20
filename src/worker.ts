@@ -18,12 +18,14 @@ import type {
   ActiveProtocol,
   ChatAttachmentInput,
   ChatMessage,
+  ChatWorkspaceMeta,
   ClawcaConfigPatch,
   ClawcaConfigView,
   ClawcaSnapshot,
   ConnectionState,
   OpenClawProtocol,
-  OpenClawSessionSummary
+  OpenClawSessionSummary,
+  OrcaWorkspaceContext
 } from './protocol'
 import {
   decodeSetupCode,
@@ -251,6 +253,91 @@ async function saveConnection(orca: OrcaWorkerApi, state: ConnectionState): Prom
   await syncStatusBar(orca, state)
 }
 
+async function readCurrentWorkspace(orca: OrcaWorkerApi): Promise<OrcaWorkspaceContext | null> {
+  if (!orca.host.has('workspace.readContext')) return null
+  try {
+    const ctx = await orca.host.call('workspace.readContext', {})
+    if (!ctx) return null
+
+    const terminalTitles = Array.isArray(ctx.terminals)
+      ? ctx.terminals
+          .map((t) => (typeof t.title === 'string' && t.title.trim() ? t.title.trim() : t.id))
+          .filter((v): v is string => Boolean(v))
+          .slice(0, 8)
+      : []
+
+    let project: string | null = null
+    let path: string | null = null
+    let hostId: string | null = null
+
+    if (orca.host.has('workspace.list')) {
+      try {
+        const listed = await orca.host.call('workspace.list', {})
+        const workspaces = Array.isArray(listed?.workspaces) ? listed.workspaces : []
+        const matched =
+          (ctx.workspaceId
+            ? workspaces.find((w) => w.id === ctx.workspaceId)
+            : undefined) ??
+          workspaces.find(
+            (w) => w.name === ctx.displayName && (!ctx.branch || w.branch === ctx.branch)
+          )
+        if (matched) {
+          project = typeof matched.project === 'string' && matched.project.trim() ? matched.project.trim() : null
+          path = typeof matched.path === 'string' && matched.path.trim() ? matched.path.trim() : null
+          hostId = typeof matched.hostId === 'string' && matched.hostId.trim() ? matched.hostId.trim() : null
+        }
+      } catch {
+        // workspace.list enrichment is optional; fall back to readContext fields.
+      }
+    }
+
+    return {
+      workspaceId: typeof ctx.workspaceId === 'string' && ctx.workspaceId ? ctx.workspaceId : null,
+      project,
+      displayName: ctx.displayName || project || '当前工作区',
+      branch: typeof ctx.branch === 'string' && ctx.branch.trim() ? ctx.branch.trim() : null,
+      path,
+      hostId,
+      terminalTitles
+    }
+  } catch {
+    return null
+  }
+}
+
+export function formatWorkspaceContextPrefix(
+  workspace: OrcaWorkspaceContext,
+  userText: string
+): string {
+  const lines = ['[Orca 当前工作区上下文]']
+  if (workspace.project) {
+    lines.push(`- 项目：${workspace.project}`)
+  }
+  lines.push(`- 工作区：${workspace.displayName}`)
+  if (workspace.branch) {
+    lines.push(`- 分支：${workspace.branch}`)
+  }
+  if (workspace.path) {
+    lines.push(`- 路径：${workspace.path}`)
+  }
+  if (workspace.hostId && workspace.hostId !== 'local') {
+    lines.push(`- 主机：${workspace.hostId}`)
+  }
+  if (workspace.terminalTitles.length > 0) {
+    lines.push(`- 终端：${workspace.terminalTitles.join('、')}`)
+  }
+  const header = lines.join('\n')
+  return userText.trim() ? `${header}\n\n${userText.trim()}` : header
+}
+
+function toWorkspaceMeta(workspace: OrcaWorkspaceContext): ChatWorkspaceMeta {
+  return {
+    project: workspace.project,
+    displayName: workspace.displayName,
+    branch: workspace.branch
+  }
+}
+
 async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promise<void> {
   if (!orca.host.has('statusBar.update')) return
   const tone =
@@ -393,14 +480,15 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     activeGatewayForDeactivate = gateway
 
     const buildSnapshot = async (): Promise<ClawcaSnapshot> => {
-      const [{ view }, messages, sessions] = await Promise.all([
+      const [{ view }, messages, sessions, workspace] = await Promise.all([
         readConfig(orca),
         readMessages(orca),
-        readSessions(orca)
+        readSessions(orca),
+        readCurrentWorkspace(orca)
       ])
       activeSessionKey = view.sessionKey
       const connection = await readConnection(orca, view.serverUrl, gateway.isConnected())
-      return { config: view, connection, messages, sessions }
+      return { config: view, connection, messages, sessions, workspace }
     }
 
     const broadcastSnapshot = (targetOrca: OrcaWorkerApi, snapshot: ClawcaSnapshot): void => {
@@ -592,7 +680,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           config: view,
           connection: failed,
           messages: await readMessages(orca),
-          sessions: await readSessions(orca)
+          sessions: await readSessions(orca),
+          workspace: await readCurrentWorkspace(orca)
         }
         broadcastSnapshot(orca, snapshot)
         return snapshot
@@ -704,6 +793,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return await syncCloudSessionsAndHistory(signal)
     })
 
+    orca.panels.handle('clawca.refreshWorkspace', async () => {
+      const workspace = await readCurrentWorkspace(orca)
+      const snapshot = await buildSnapshot()
+      broadcastSnapshot(orca, snapshot)
+      return workspace
+    })
+
     orca.panels.handle('clawca.abortChat', async (_input, { signal }) => {
       const { view, options } = await buildClientOptions(signal, 10_000)
       if (!view.serverUrl || view.protocol === 'openai-http') {
@@ -726,7 +822,18 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle(
       'clawca.sendMessage',
-      async ({ text, attachments }: { text: string; attachments?: ChatAttachmentInput[] }, { signal }) => {
+      async (
+        {
+          text,
+          attachments,
+          includeWorkspaceContext
+        }: {
+          text: string
+          attachments?: ChatAttachmentInput[]
+          includeWorkspaceContext?: boolean
+        },
+        { signal }
+      ) => {
         const cleanText = text.trim()
         const attachmentList = Array.isArray(attachments) ? attachments : []
         if (!cleanText && attachmentList.length === 0) {
@@ -734,22 +841,32 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
 
         const { view, prevConnection, options } = await buildClientOptions(signal)
-        const existing = await readMessages(orca)
-        const sessions = await readSessions(orca)
+        const [existing, sessions, workspace] = await Promise.all([
+          readMessages(orca),
+          readSessions(orca),
+          readCurrentWorkspace(orca)
+        ])
+        const attachWorkspace = Boolean(includeWorkspaceContext && workspace)
+        const outgoingText =
+          attachWorkspace && workspace
+            ? formatWorkspaceContextPrefix(workspace, cleanText)
+            : cleanText
         const attachmentMeta = toAttachmentMeta(attachmentList)
         const userMessage: ChatMessage = {
           id: makeMessageId('user'),
           role: 'user',
           content: cleanText,
           createdAt: Date.now(),
-          ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {})
+          ...(attachmentMeta.length > 0 ? { attachments: attachmentMeta } : {}),
+          ...(attachWorkspace && workspace ? { workspaceContext: toWorkspaceMeta(workspace) } : {})
         }
         const withUser = await saveMessages(orca, [...existing, userMessage])
         broadcastSnapshot(orca, {
           config: view,
           connection: prevConnection,
           messages: withUser,
-          sessions
+          sessions,
+          workspace
         })
 
         const replyId = makeMessageId('assistant')
@@ -757,7 +874,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         let trackedRunId: string | null = null
 
         try {
-          const result = await sendOpenClawChat(options, withUser, cleanText, attachmentList, {
+          const result = await sendOpenClawChat(options, withUser, outgoingText, attachmentList, {
             onRunId: (runId) => {
               trackedRunId = runId
               activeLocalRunIds.add(runId)
@@ -776,7 +893,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             createdAt: Date.now(),
             protocol: result.protocol
           }
-          const updatedMessages = await saveMessages(orca, [...withUser, assistantMessage])
+          await saveMessages(orca, [...withUser, assistantMessage])
           const nextConnection: ConnectionState = {
             status: 'connected',
             activeProtocol: result.protocol,
@@ -816,7 +933,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             config: view,
             connection: nextConnection,
             messages: updatedMessages,
-            sessions
+            sessions,
+            workspace
           }
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -832,6 +950,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
       }
     )
+
+    orca.events.on('workspace.changed', () => {
+      void buildSnapshot().then((snapshot) => {
+        broadcastSnapshot(orca, snapshot)
+      })
+    })
 
     orca.commands.register('clawca.ping', async () => {
       const state = await runConnectionCheck()
