@@ -68,6 +68,7 @@ export interface ChatHistoryLoadResult {
 }
 
 export interface SendChatCallbacks {
+  onDispatch?: () => void
   onDelta?: (partialText: string) => void
   onRunId?: (runId: string) => void
 }
@@ -670,7 +671,7 @@ async function chatGatewayWs(
 
       const onAbort = () => fail(new OpenClawError('timeout', '请求已取消'))
       if (options.signal?.aborted) {
-        onAbort()
+        reject(new OpenClawError('timeout', '请求已取消'))
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -740,6 +741,7 @@ async function chatGatewayWs(
         }
       })
 
+      callbacks.onDispatch?.()
       void client
         .request(
           cfg,
@@ -857,6 +859,7 @@ async function chatGatewayWs(
         }
       }
       try {
+        callbacks.onDispatch?.()
         ws.send(JSON.stringify(sendFrame))
       } catch (err) {
         reject(new OpenClawError('network', `发送 chat.send 失败：${formatErrorMessage(err)}`))
@@ -1287,33 +1290,22 @@ export async function sendOpenClawChat(
 
   const httpFirst =
     options.preferredProtocol === 'openai-http' || isExplicitHttpChatUrl(options.serverUrl)
-  if (httpFirst) {
-    try {
-      return await chatOpenAiHttp(options, history, cleanText, attachments)
-    } catch (err) {
-      if (err instanceof OpenClawError && (err.code === 'auth' || err.code === 'server')) {
-        throw err
-      }
-      return await chatGatewayWs(options, cleanText, attachments, callbacks)
-    }
-  }
-
-  let receivedDelta = false
+  // Once dispatch starts the server may have accepted the turn, even without a runId.
+  if (httpFirst) return await chatOpenAiHttp(options, history, cleanText, attachments)
+  let dispatched = false
   try {
     return await chatGatewayWs(options, cleanText, attachments, {
-      onRunId: callbacks.onRunId,
-      onDelta: (partial) => {
-        receivedDelta = true
-        callbacks.onDelta?.(partial)
+      ...callbacks,
+      onDispatch: () => {
+        dispatched = true
+        callbacks.onDispatch?.()
       }
     })
   } catch (err) {
     if (
-      receivedDelta ||
+      dispatched || options.signal?.aborted ||
       (err instanceof OpenClawError && (err.code === 'auth' || err.code === 'server'))
-    ) {
-      throw err
-    }
+    ) throw err
     return await chatOpenAiHttp(options, history, cleanText, attachments)
   }
 }

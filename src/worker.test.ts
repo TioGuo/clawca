@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { sendOpenClawChat } from './openclaw-client'
 import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -878,4 +879,30 @@ test('HTTP history survives switching and never crosses sessions or servers', as
   const restored = await worker.request('clawca.saveConfig', { serverUrl: a })
   assert.equal(restored.messages[0].content, 'only-main')
   await worker.deactivate()
+})
+
+test('auto mode never resends an accepted or uncertain turn via another protocol', async () => {
+  let httpCount = 0
+  let wsCount = 0
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+    } else if (frame.method === 'chat.send') {
+      wsCount++
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'no-final' } })
+    }
+  })
+  const opts = {
+    serverUrl: 'https://example.test', protocol: 'auto' as const, sessionKey: 'main', model: 'test',
+    timeoutMs: 100, WebSocketImpl, fetchImpl: async () => {
+      httpCount++
+      throw new Error('connection lost')
+    }
+  }
+  await assert.rejects(sendOpenClawChat(opts, [], 'once'))
+  assert.equal(wsCount, 1)
+  assert.equal(httpCount, 0)
+  await assert.rejects(sendOpenClawChat({ ...opts, preferredProtocol: 'openai-http' }, [], 'twice'))
+  assert.equal(httpCount, 1)
+  assert.equal(wsCount, 1)
 })
