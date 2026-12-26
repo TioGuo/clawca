@@ -5,6 +5,7 @@ import {
   PersistentGatewayClient
 } from './gateway-session'
 import {
+  buildOpenClawSkillMarkdown,
   coerceGodCommand,
   describeGodCommand,
   parseGodCommands,
@@ -1966,6 +1967,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
       }
     )
+
+    orca.panels.handle('clawca.exportSkill', async () => {
+      return {
+        fileName: 'SKILL.md',
+        content: buildOpenClawSkillMarkdown()
+      }
+    })
 
     orca.panels.handle('clawca.syncTeamProtocol', async (_input, { signal }) => {
       const { view } = await readConfig(orca)

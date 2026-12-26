@@ -1,6 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { OrcaCliAdapter, OrcaCliAgentInfo } from './orca-cli'
 import { sendOpenClawChat } from './openclaw-client'
+import { ORCA_NODE_COMMANDS } from './node-session'
+import { CLAWCA_VERSION } from './protocol'
 import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -1983,5 +1985,20 @@ test('Orca automation commands support CRUD and protect non-Clawca automations f
   assert.equal(okDelete.ok, true)
   assert.equal((await worker.request('clawca.listAutomations')).automations.length, 1)
 
+  await worker.deactivate()
+})
+
+test('exports clawca-orca OpenClaw Skill covering all registered Node commands and matches manifest version', async () => {
+  const { readFileSync } = await import('node:fs')
+  const manifest = JSON.parse(readFileSync('orca-plugin.json', 'utf8')) as { version: string }
+  assert.equal(CLAWCA_VERSION, manifest.version)
+
+  const worker = await mountWorker({ default: createWorkerActivator(), deactivate }, { host: mockHost() })
+  const exported = await worker.request('clawca.exportSkill')
+  assert.equal(exported.fileName, 'SKILL.md')
+  assert.ok(exported.content.includes('name: clawca-orca'))
+  for (const cmd of ORCA_NODE_COMMANDS) {
+    assert.ok(exported.content.includes(cmd), `Skill missing command ${cmd}`)
+  }
   await worker.deactivate()
 })

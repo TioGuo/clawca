@@ -1314,6 +1314,9 @@
               <button id="btnSyncProtocol" class="btn btn-primary btn-xs" type="button">
                 同步项目与指挥协议给 OpenClaw
               </button>
+              <button id="btnCopySkill" class="btn btn-xs" type="button" title="复制 OpenClaw clawca-orca SKILL.md，可直接放入云端 OpenClaw skills 目录">
+                复制 OpenClaw Skill
+              </button>
             </div>
           </div>
 
@@ -1579,6 +1582,7 @@
         modeApprove: $('modeApprove'),
         modeAuto: $('modeAuto'),
         btnSyncProtocol: $('btnSyncProtocol'),
+        btnCopySkill: $('btnCopySkill'),
         nodeStatusBadge: $('nodeStatusBadge'),
         nodeDetailText: $('nodeDetailText'),
         btnNodeToggle: $('btnNodeToggle'),
@@ -3520,6 +3524,16 @@
       els.modeApprove.addEventListener('click', () => void setGodMode('approve'))
       els.modeAuto.addEventListener('click', () => void setGodMode('auto'))
       els.btnSyncProtocol.addEventListener('click', () => void syncTeamProtocol())
+      els.btnCopySkill.addEventListener('click', async () => {
+        try {
+          const res = await orca.plugin.request('clawca.exportSkill')
+          if (res && res.content) {
+            await copyText(res.content, els.btnCopySkill)
+          }
+        } catch {
+          // Ignore export error.
+        }
+      })
       els.btnDiscoverAgents.addEventListener('click', () => void discoverAgents())
       els.btnRefreshAutomations.addEventListener('click', () => void loadAutomations())
       els.btnNodeToggle.addEventListener('click', () => void toggleNodeEnabled())
