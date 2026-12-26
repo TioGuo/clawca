@@ -1092,6 +1092,69 @@
         -webkit-box-orient: vertical;
       }
 
+      .agent-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 500;
+        background: var(--muted);
+        color: var(--muted-fg);
+        white-space: nowrap;
+      }
+
+      .agent-tag.adopted {
+        background: rgba(104, 217, 255, 0.14);
+        color: var(--primary);
+      }
+
+      .agent-followup {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px dashed var(--border);
+      }
+
+      .agent-followup textarea {
+        width: 100%;
+        min-height: 46px;
+        max-height: 110px;
+        resize: vertical;
+        background: var(--card);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: 6px;
+        padding: 6px 8px;
+        font-family: inherit;
+        font-size: 12px;
+        outline: none;
+      }
+
+      .agent-followup textarea:focus {
+        border-color: var(--primary);
+      }
+
+      .agent-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        color: var(--muted-fg);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .agent-notice {
+        font-size: 11px;
+        color: var(--success);
+      }
+
+      .agent-notice.error {
+        color: var(--danger);
+      }
+
       .hidden {
         display: none !important;
       }
@@ -1205,7 +1268,7 @@
               <span id="godModeBadge" class="status-pill">审批执行</span>
             </div>
             <p class="card-desc">
-              允许云端 OpenClaw 在本机 Orca 项目中创建/关闭智能体。默认创建的智能体完成后保持静默，只有被订阅的智能体才会把消息回传给 OpenClaw。
+              允许云端 OpenClaw 在本机 Orca 项目中创建/关闭终端智能体，或向你逐个授权接管的现有智能体追加任务。默认完成后保持静默，只有已订阅的智能体才会把消息回传给 OpenClaw。
             </p>
             <div class="mode-group" role="radiogroup" aria-label="军团指挥模式">
               <button id="modeOff" class="mode-btn" type="button" title="停止指令与订阅回传，清空待审批项。已启动的终端继续运行">紧急停止</button>
@@ -1226,10 +1289,22 @@
 
           <div class="card">
             <div class="row-between">
-              <h2 class="card-title">已创建的智能体</h2>
+              <h2 class="card-title">已托管的智能体</h2>
               <span id="teamCountText" class="hint">0 个</span>
             </div>
             <div id="teamAgentsList" style="display: flex; flex-direction: column; gap: 8px"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h2 class="card-title">接管本机 Orca 智能体</h2>
+              <button id="btnDiscoverAgents" class="btn btn-xs" type="button">扫描本机</button>
+            </div>
+            <p class="card-desc">
+              默认不向 OpenClaw 公开本机其他会话。逐个点击「授权接管」后，OpenClaw 才可读取、订阅或向其追加任务；取消接管不会关闭原会话。
+            </p>
+            <div id="discoverError" class="attach-error hidden"></div>
+            <div id="discoverAgentsList" style="display: flex; flex-direction: column; gap: 8px"></div>
           </div>
 
           <div class="footer-note">Clawca by youtiaostudio · Where claws meet fins.</div>
@@ -1355,6 +1430,15 @@
         syncing: false,
         loadingMore: false,
         syncingProtocol: false,
+        discovering: false,
+        discoveredAgents: [],
+        discoverError: '',
+        didDiscoverAgents: false,
+        expandedFollowUpId: null,
+        sendingFollowUpId: null,
+        followUpDrafts: new Map(),
+        followUpNow: new Map(),
+        followUpNotice: new Map(),
         pairing: false,
         testing: false,
         searchOpen: false,
@@ -1398,6 +1482,9 @@
         teamPendingList: $('teamPendingList'),
         teamCountText: $('teamCountText'),
         teamAgentsList: $('teamAgentsList'),
+        btnDiscoverAgents: $('btnDiscoverAgents'),
+        discoverError: $('discoverError'),
+        discoverAgentsList: $('discoverAgentsList'),
         sessionBar: $('sessionBar'),
         sessionSelect: $('sessionSelect'),
         btnSearchToggle: $('btnSearchToggle'),
@@ -1798,6 +1885,9 @@
         if (nextTab === 'chat') {
           scrollToBottom()
           setTimeout(() => els.draftInput.focus(), 0)
+        } else if (nextTab === 'team' && !state.didDiscoverAgents && state.snapshot.config.serverUrl) {
+          state.didDiscoverAgents = true
+          void discoverAgents()
         }
       }
 
@@ -2218,11 +2308,196 @@
         els.teamAgentsList.innerHTML = ''
         if (agents.length === 0) {
           els.teamAgentsList.innerHTML =
-            '<div class="agent-meta">暂无由 OpenClaw 创建的智能体。先点上方「同步项目与指挥协议给 OpenClaw」，再直接让 OpenClaw 在项目中创建智能体即可。</div>'
+            '<div class="agent-meta">暂无已托管的智能体。可先同步指挥协议让 OpenClaw 创建，或在下方扫描并逐个授权接管本机智能体。</div>'
+        } else {
+          for (const ag of [...agents].reverse()) {
+            const isChat = ag.kind === 'chat'
+            const card = document.createElement('div')
+            card.className = 'agent-card'
+
+            const top = document.createElement('div')
+            top.className = 'row-between'
+            const left = document.createElement('div')
+            left.className = 'row'
+            const name = document.createElement('strong')
+            name.textContent = `${ag.agent}${ag.projectName ? ` · ${ag.projectName}` : ''}`
+            const kindTag = document.createElement('span')
+            kindTag.className = 'agent-tag'
+            kindTag.textContent = isChat ? '💬 聊天' : '🖥 终端'
+            left.appendChild(name)
+            left.appendChild(kindTag)
+            if (ag.adopted) {
+              const adoptedTag = document.createElement('span')
+              adoptedTag.className = 'agent-tag adopted'
+              adoptedTag.textContent = '已接管'
+              left.appendChild(adoptedTag)
+            }
+            const st = document.createElement('span')
+            st.className = `status-pill ${ag.state === 'working' ? 'busy' : ag.state === 'done' ? 'connected' : ag.state === 'blocked' ? 'error' : ''}`
+            st.textContent = ag.state
+            left.appendChild(st)
+            top.appendChild(left)
+
+            const actions = document.createElement('div')
+            actions.className = 'row'
+            if (ag.state !== 'closed') {
+              const subBtn = document.createElement('button')
+              subBtn.className = `ctx-toggle ${ag.subscribed ? 'active' : ''}`
+              subBtn.disabled = team.godMode === 'off'
+              subBtn.type = 'button'
+              subBtn.textContent = ag.subscribed ? '🔔 已订阅' : '🔕 静默'
+              subBtn.title = ag.subscribed
+                ? '已订阅：完成后会自动推送消息给 OpenClaw（点击取消订阅）'
+                : '默认静默：完成后不会通知 OpenClaw（点击订阅）'
+              subBtn.addEventListener('click', () =>
+                void toggleAgentSubscription(ag.terminalId, !ag.subscribed)
+              )
+              actions.appendChild(subBtn)
+
+              const msgBtn = document.createElement('button')
+              msgBtn.className = 'btn btn-xs'
+              msgBtn.type = 'button'
+              const isOpen = state.expandedFollowUpId === ag.terminalId
+              msgBtn.textContent = isOpen ? '收起' : '追加任务'
+              msgBtn.addEventListener('click', () => {
+                state.expandedFollowUpId = isOpen ? null : ag.terminalId
+                renderTeam()
+              })
+              actions.appendChild(msgBtn)
+
+              if (ag.adopted) {
+                const unadoptBtn = document.createElement('button')
+                unadoptBtn.className = 'btn btn-ghost btn-xs'
+                unadoptBtn.type = 'button'
+                unadoptBtn.textContent = '取消接管'
+                unadoptBtn.title = '仅从军团授权列表移除，不会关闭原会话'
+                unadoptBtn.addEventListener('click', () => void unadoptAgent(ag.terminalId))
+                actions.appendChild(unadoptBtn)
+              } else {
+                const closeBtn = document.createElement('button')
+                closeBtn.className = 'btn btn-danger btn-xs'
+                closeBtn.disabled = team.godMode === 'off'
+                closeBtn.type = 'button'
+                closeBtn.textContent = '关闭'
+                closeBtn.addEventListener('click', () => void closeManagedAgent(ag.terminalId))
+                actions.appendChild(closeBtn)
+              }
+            }
+            top.appendChild(actions)
+            card.appendChild(top)
+
+            const meta = document.createElement('div')
+            meta.className = 'agent-meta'
+            const shortId = ag.terminalId.length > 28 ? `${ag.terminalId.slice(0, 27)}…` : ag.terminalId
+            meta.textContent = [ag.title, ag.workspaceName || '工作区', shortId].filter(Boolean).join(' · ')
+            meta.title = ag.terminalId
+            card.appendChild(meta)
+
+            if (ag.promptPreview && ag.promptPreview !== ag.title) {
+              const promptEl = document.createElement('div')
+              promptEl.className = 'agent-prompt'
+              promptEl.textContent = ag.promptPreview
+              card.appendChild(promptEl)
+            }
+
+            const notice = state.followUpNotice.get(ag.terminalId)
+            if (notice) {
+              const noteEl = document.createElement('div')
+              noteEl.className = `agent-notice ${notice.error ? 'error' : ''}`
+              noteEl.textContent = notice.text
+              card.appendChild(noteEl)
+            }
+
+            if (ag.state !== 'closed' && state.expandedFollowUpId === ag.terminalId) {
+              const box = document.createElement('div')
+              box.className = 'agent-followup'
+              const ta = document.createElement('textarea')
+              ta.placeholder = isChat
+                ? '输入要追加给该聊天智能体的任务（默认排队，Enter 发送）'
+                : '输入要发送到该终端智能体的指令（Enter 发送）'
+              ta.value = state.followUpDrafts.get(ag.terminalId) || ''
+              ta.addEventListener('input', () => {
+                state.followUpDrafts.set(ag.terminalId, ta.value)
+              })
+              ta.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void sendFollowUpToAgent(ag.terminalId)
+                }
+              })
+              box.appendChild(ta)
+
+              const row = document.createElement('div')
+              row.className = 'row-between'
+              if (isChat) {
+                const lbl = document.createElement('label')
+                lbl.className = 'agent-check'
+                const cb = document.createElement('input')
+                cb.type = 'checkbox'
+                cb.checked = Boolean(state.followUpNow.get(ag.terminalId))
+                cb.addEventListener('change', () => {
+                  state.followUpNow.set(ag.terminalId, cb.checked)
+                })
+                lbl.appendChild(cb)
+                lbl.appendChild(document.createTextNode('插队引导 (--now)'))
+                row.appendChild(lbl)
+              } else {
+                const hint = document.createElement('span')
+                hint.className = 'hint'
+                hint.textContent = '直接写入终端并回车'
+                row.appendChild(hint)
+              }
+
+              const sendBtn = document.createElement('button')
+              sendBtn.className = 'btn btn-primary btn-xs'
+              sendBtn.type = 'button'
+              sendBtn.disabled = state.sendingFollowUpId === ag.terminalId
+              sendBtn.textContent = state.sendingFollowUpId === ag.terminalId ? '发送中...' : '发送指令'
+              sendBtn.addEventListener('click', () => void sendFollowUpToAgent(ag.terminalId))
+              row.appendChild(sendBtn)
+
+              box.appendChild(row)
+              card.appendChild(box)
+            }
+
+            els.teamAgentsList.appendChild(card)
+          }
+        }
+
+        renderDiscoverList(agents)
+      }
+
+      function renderDiscoverList(managedAgents) {
+        const list = Array.isArray(state.discoveredAgents) ? state.discoveredAgents : []
+        const activeIds = new Set(
+          (managedAgents || [])
+            .filter((a) => a.state !== 'closed')
+            .flatMap((a) => [a.terminalId, a.orcaSessionId].filter(Boolean))
+        )
+
+        els.btnDiscoverAgents.disabled = state.discovering || !state.snapshot.config.serverUrl
+        els.btnDiscoverAgents.textContent = state.discovering ? '扫描中...' : '扫描本机'
+        els.discoverError.classList.toggle('hidden', !state.discoverError)
+        els.discoverError.textContent = state.discoverError
+        els.discoverAgentsList.innerHTML = ''
+
+        if (!state.snapshot.config.serverUrl) {
+          els.discoverAgentsList.innerHTML =
+            '<div class="agent-meta">请先连接云端 OpenClaw 服务器，再扫描并授权接管本机智能体。</div>'
+          return
+        }
+        if (list.length === 0) {
+          els.discoverAgentsList.innerHTML = state.didDiscoverAgents
+            ? '<div class="agent-meta">当前未发现可接管的本机 Orca 智能体。</div>'
+            : '<div class="agent-meta">点击右上角「扫描本机」查看本机正在运行或最近的 Orca 聊天/终端智能体。</div>'
           return
         }
 
-        for (const ag of [...agents].reverse()) {
+        for (const item of list) {
+          const managed =
+            activeIds.has(item.agentId) ||
+            (item.terminalId && activeIds.has(item.terminalId)) ||
+            (item.orcaSessionId && activeIds.has(item.orcaSessionId))
           const card = document.createElement('div')
           card.className = 'agent-card'
 
@@ -2231,54 +2506,42 @@
           const left = document.createElement('div')
           left.className = 'row'
           const name = document.createElement('strong')
-          name.textContent = `${ag.agent}${ag.projectName ? ` · ${ag.projectName}` : ''}`
+          name.textContent = `${item.agent}${item.projectName ? ` · ${item.projectName}` : ''}`
+          const kindTag = document.createElement('span')
+          kindTag.className = 'agent-tag'
+          kindTag.textContent = item.kind === 'chat' ? '💬 聊天' : '🖥 终端'
           const st = document.createElement('span')
-          st.className = `status-pill ${ag.state === 'working' ? 'busy' : ag.state === 'done' ? 'connected' : ag.state === 'blocked' ? 'error' : ''}`
-          st.textContent = ag.state
+          st.className = `status-pill ${item.state === 'working' ? 'busy' : item.state === 'done' ? 'connected' : item.state === 'blocked' ? 'error' : ''}`
+          st.textContent = item.state
           left.appendChild(name)
+          left.appendChild(kindTag)
           left.appendChild(st)
           top.appendChild(left)
 
-          const actions = document.createElement('div')
-          actions.className = 'row'
-          if (ag.state !== 'closed') {
-            const subBtn = document.createElement('button')
-            subBtn.className = `ctx-toggle ${ag.subscribed ? 'active' : ''}`
-            subBtn.disabled = team.godMode === 'off'
-            subBtn.type = 'button'
-            subBtn.textContent = ag.subscribed ? '🔔 已订阅' : '🔕 静默'
-            subBtn.title = ag.subscribed
-              ? '已订阅：完成后会自动推送消息给 OpenClaw（点击取消订阅）'
-              : '默认静默：完成后不会通知 OpenClaw（点击订阅）'
-            subBtn.addEventListener('click', () =>
-              void toggleAgentSubscription(ag.terminalId, !ag.subscribed)
-            )
-            actions.appendChild(subBtn)
-
-            const closeBtn = document.createElement('button')
-            closeBtn.className = 'btn btn-danger btn-xs'
-            closeBtn.disabled = team.godMode === 'off'
-            closeBtn.type = 'button'
-            closeBtn.textContent = '关闭'
-            closeBtn.addEventListener('click', () => void closeManagedAgent(ag.terminalId))
-            actions.appendChild(closeBtn)
+          const adoptBtn = document.createElement('button')
+          adoptBtn.className = managed ? 'btn btn-xs' : 'btn btn-primary btn-xs'
+          adoptBtn.type = 'button'
+          adoptBtn.disabled = Boolean(managed)
+          adoptBtn.textContent = managed ? '已接管' : '授权接管'
+          if (!managed) {
+            adoptBtn.addEventListener('click', () => void adoptAgent(item.agentId, adoptBtn))
           }
-          top.appendChild(actions)
+          top.appendChild(adoptBtn)
           card.appendChild(top)
 
           const meta = document.createElement('div')
           meta.className = 'agent-meta'
-          meta.textContent = `${ag.workspaceName || '工作区'} · ${ag.terminalId}`
+          meta.textContent = [item.title, item.workspaceName].filter(Boolean).join(' · ') || item.agentId
           card.appendChild(meta)
 
-          if (ag.promptPreview) {
-            const promptEl = document.createElement('div')
-            promptEl.className = 'agent-prompt'
-            promptEl.textContent = ag.promptPreview
-            card.appendChild(promptEl)
+          if (item.preview && item.preview !== item.title) {
+            const previewEl = document.createElement('div')
+            previewEl.className = 'agent-prompt'
+            previewEl.textContent = item.preview
+            card.appendChild(previewEl)
           }
 
-          els.teamAgentsList.appendChild(card)
+          els.discoverAgentsList.appendChild(card)
         }
       }
 
@@ -2342,6 +2605,8 @@
         state.attachError = ''
         state.externalStreamingText = ''
         state.streamingText = ''
+        state.expandedFollowUpId = null
+        state.followUpNotice.clear()
         autoResizeComposer()
       }
 
@@ -2724,6 +2989,85 @@
         renderAll(false)
       }
 
+      async function discoverAgents() {
+        if (state.discovering || !state.snapshot.config.serverUrl) return
+        state.discovering = true
+        state.discoverError = ''
+        state.didDiscoverAgents = true
+        renderTeam()
+        try {
+          const res = await orca.plugin.request('clawca.discoverAgents', undefined, {
+            timeoutMs: 20_000
+          })
+          state.discoveredAgents = Array.isArray(res?.agents) ? res.agents : []
+          state.discoverError = res?.error || ''
+        } catch (err) {
+          state.discoverError = err instanceof Error ? err.message : String(err)
+        } finally {
+          state.discovering = false
+          renderTeam()
+        }
+      }
+
+      async function adoptAgent(agentId, btn) {
+        if (btn) {
+          btn.disabled = true
+          btn.textContent = '接管中...'
+        }
+        state.discoverError = ''
+        try {
+          const snapshot = await orca.plugin.request(
+            'clawca.adoptAgent',
+            { agentId, subscribe: false },
+            { timeoutMs: 20_000 }
+          )
+          state.snapshot = snapshot
+        } catch (err) {
+          state.discoverError = err instanceof Error ? err.message : String(err)
+        } finally {
+          renderAll(false)
+        }
+      }
+
+      async function unadoptAgent(agentId) {
+        try {
+          const snapshot = await orca.plugin.request('clawca.unadoptAgent', { agentId })
+          if (state.expandedFollowUpId === agentId) state.expandedFollowUpId = null
+          state.followUpNotice.delete(agentId)
+          state.snapshot = snapshot
+        } catch (err) {
+          state.discoverError = err instanceof Error ? err.message : String(err)
+        } finally {
+          renderAll(false)
+        }
+      }
+
+      async function sendFollowUpToAgent(agentId) {
+        const prompt = (state.followUpDrafts.get(agentId) || '').trim()
+        if (!prompt || state.sendingFollowUpId) return
+        state.sendingFollowUpId = agentId
+        state.followUpNotice.delete(agentId)
+        renderTeam()
+        try {
+          const res = await orca.plugin.request(
+            'clawca.sendToAgent',
+            { agentId, prompt, now: Boolean(state.followUpNow.get(agentId)) },
+            { timeoutMs: 25_000 }
+          )
+          state.followUpDrafts.set(agentId, '')
+          state.followUpNotice.set(agentId, { text: res?.detail || '已发送指令', error: false })
+          if (res?.snapshot) state.snapshot = res.snapshot
+        } catch (err) {
+          state.followUpNotice.set(agentId, {
+            text: err instanceof Error ? err.message : String(err),
+            error: true
+          })
+        } finally {
+          state.sendingFollowUpId = null
+          renderAll(false)
+        }
+      }
+
       async function syncTeamProtocol() {
         if (state.syncingProtocol || !state.snapshot.config.serverUrl) return
         state.syncingProtocol = true
@@ -2750,6 +3094,7 @@
       els.modeApprove.addEventListener('click', () => void setGodMode('approve'))
       els.modeAuto.addEventListener('click', () => void setGodMode('auto'))
       els.btnSyncProtocol.addEventListener('click', () => void syncTeamProtocol())
+      els.btnDiscoverAgents.addEventListener('click', () => void discoverAgents())
       els.btnPing.addEventListener('click', () => void testConnection())
       els.btnSyncHistory.addEventListener('click', () => void syncHistory())
       els.btnSearchToggle.addEventListener('click', () => {
