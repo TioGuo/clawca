@@ -129,7 +129,7 @@ flowchart LR
 
 - **逐个授权接管**：仅面板侧 `clawca.discoverAgents` 可扫描本机智能体，OpenClaw 侧 `list_agents` 严禁返回未授权会话；用户逐个点击「授权接管」后记入当前 `(serverUrl, sessionKey)` 归属并标记 `adopted: true`。远程 `close_agent` 拒绝关闭接管会话，用户可随时「取消接管」而不影响原会话。
 - **追加任务（`send_agent`）**：聊天智能体经 `orca agent send` 排队发送（支持 `now: true` 即 `--now` 插队引导），终端智能体经 `terminal.sendText` 发送并回车。
-- **订阅回传与去重**：聊天智能体同时支持 `agent.status.changed`（按 `paneKey` / `sessionId` 匹配）与按需轻量轮询（仅存在已订阅聊天智能体且未紧急停止时启动），以时间戳与回复摘要双重去重后回传给 OpenClaw。
+- **订阅回传与去重**：聊天智能体同时支持 `agent.status.changed`（按 `paneKey` / `sessionId` 匹配）与按需轻量轮询（仅存在已订阅聊天智能体且未紧急停止时启动），同一授权下的通知依次处理。聊天请求成功后才记录送达时间和回复摘要。重试复用 WebSocket `idempotencyKey` 或 HTTP `Idempotency-Key`。Node 事件按本机发送结果独立去重，内存保留最近 256 个标识，不代表云端已确认。
 
 ## v0.10.0 的 OpenClaw 原生 Node 远程直控
 
