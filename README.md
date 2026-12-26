@@ -96,6 +96,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | **OpenClaw Node 远程直控** | 后台原生 `role=node` 常驻连接、`orca.*` 远程调用路由（`node.invoke.request/result`）、独立 Ed25519 配对与调用审计 | ✅ `v0.10.0` 已完成 |
 | **Node 事件推送与定时自动化** | `node.event` 主动推送（`orca.node.ready` / `orca.agent.status`）+ Orca Automations 定时任务编排与非插件任务防误改保护 | ✅ `v0.11.0` 已完成 |
 | **正式版与 OpenClaw Skill** | 统一客户端版本、内置 `skills/clawca-orca/SKILL.md` 与面板一键复制 Skill，全量 19 项回归测试通过 | ✅ `v1.0.0` 已完成 |
+| **加密草稿恢复** | 修复打开或切换会话时的草稿读取错误，补充面板请求回归测试 | ✅ `v1.0.1` 已完成 |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 
