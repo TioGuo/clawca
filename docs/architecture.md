@@ -7,9 +7,9 @@
 
 ---
 
-## 0. 已落地实现（`v0.10.0`）
+## 0. 已落地实现（`v0.11.0`）
 
-`v0.10.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
+`v0.11.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
 - **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
@@ -137,3 +137,8 @@ flowchart LR
 - **独立设备身份与配对**：Node 角色使用独立的 Ed25519 密钥对（`openclaw.nodeDeviceIdentity`）与设备凭据（`openclaw.nodeDeviceToken`），支持复用 Gateway Token 或通过「Node 设置码」单独配对，并在面板提供 `gateway.nodes.commands.allow` 白名单一键复制。
 - **受控 `orca.*` 命令路由**：仅暴露 `orca.status`、`orca.list_projects`、`orca.list_agents`、`orca.spawn_agent`、`orca.send_agent`、`orca.read_agent`、`orca.subscribe_agent`、`orca.unsubscribe_agent`、`orca.close_agent`，拒绝任意未声明命令；收到 `node.invoke.request` 后校验 `godMode` 与会话归属，并通过 `node.invoke.result` 返回 `payloadJSON` 或结构化 `error`（`APPROVAL_REQUIRED` / `NODE_DISABLED` / `UNKNOWN_COMMAND` / `ACTION_FAILED`）。
 - **默认关闭与即时急停**：默认 `nodeEnabled: false`，开启「紧急停止」时立即断开 Node 长连接，并按服务器隔离记录最近远程调用审计日志。
+
+## v0.11.0 的 Node 主动事件推送与 Orca 定时自动化编排
+
+- **主动事件推送（`node.event`）**：Node 建连成功后发送 `orca.node.ready`，已订阅终端/聊天智能体到达观察状态时在推回对话的同时通过 `node.event` 发送 `orca.agent.status`（`payloadJSON`）；未订阅或未接管的本机会话严禁触发事件上报。
+- **定时自动化编排（`automation:read` / `automation:write`）**：基于 Orca Host API 1.8+ 原生 `automation.list/create/update/delete`，在 God 指令与 Node `orca.*` 命令面同步暴露 `list_automations` / `create_automation` / `update_automation` / `delete_automation`；远程修改/删除强制限定 `createdByThisPlugin === true`，保护用户手动创建的定时任务。

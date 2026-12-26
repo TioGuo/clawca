@@ -7,7 +7,26 @@
 ## [Unreleased]
 
 ### Planned
-- 结合 OpenClaw Node 事件推送实现跨会话主动状态上报与自动化任务编排
+- 支持更多 OpenClaw Skill 模板导出与多工作区批量编排视图
+
+---
+
+## [0.11.0] - 2026-12-26
+
+### Node 主动事件推送与 Orca 定时自动化编排
+- **OpenClaw Node 主动事件推送（`node.event`）**（[`src/node-session.ts`](./src/node-session.ts)、[`src/worker.ts`](./src/worker.ts)）：
+  - `OpenClawNodeClient` 新增 `sendEvent(event, payload)`，遵循 OpenClaw Gateway `node.event`（`payloadJSON`）协议。
+  - Node 上线时主动上报 `orca.node.ready`（含当前指挥模式、命令列表与托管/订阅智能体计数）；已订阅的终端或聊天智能体进入 `done` / `blocked` / `waiting` 时，同步通过 `node.event` 推送 `orca.agent.status`（未订阅或未接管的本机会话绝不上报）。
+  - 在「军团 → OpenClaw Node 远程直控」面板展示累计推送事件次数与最近推送时间。
+- **Orca 定时自动化（Automations）编排**（[`src/god-protocol.ts`](./src/god-protocol.ts)、[`src/team-runtime.ts`](./src/team-runtime.ts)、[`src/panel.html`](./src/panel.html)、[`orca-plugin.json`](./orca-plugin.json)）：
+  - 新增官方最小权限 `automation:read` 与 `automation:write`，通过 `orca.host` 原生 `automation.list` / `create` / `update` / `delete` 接口对接 Orca 定时自动化。
+  - 军团指令与 Node 命令面均新增 `list_automations` / `create_automation` / `update_automation` / `delete_automation`（`orca.*` 对应命令已自动加入一键复制的 `gateway.nodes.commands.allow` 白名单）。
+  - **远程安全保护**：远程修改与删除指令仅允许操作由 Clawca 创建的自动化（`createdByThisPlugin: true`），严禁远程改写或删除用户手动创建的 Orca 自动化；写操作同样受「紧急停止 / 审批执行 / 全自动 God」控制。
+  - 在「军团」面板新增「定时自动化（Orca Automations）」卡片，支持查看调度计划、一键暂停/启用及删除 Clawca 创建的自动化任务。
+- **回归测试**：新增 2 组测试覆盖 `node.event` 主动上报、订阅隔离、自动化 CRUD 与非 Clawca 自动化防误改保护（共 18/18 通过）。
+
+### 升级提示
+本版本在 `orca-plugin.json` 中新增 `automation:read` 与 `automation:write` 权限以支持 Orca 定时自动化编排；更新或重新加载插件时按 Orca 提示附带 `--approve <fingerprint>` 确认即可。
 
 ---
 

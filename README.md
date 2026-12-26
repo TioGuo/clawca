@@ -76,7 +76,8 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 - 在「军团」中选择「审批执行」或「全自动 God」。项目名需精确匹配，多个工作区时请指定 `workspaceId`。军团只能管理本服务器、本会话创建的终端智能体以及你逐个授权接管的本机智能体。
 - 在「接管本机 Orca 智能体」中点击「扫描本机」并逐个「授权接管」后，OpenClaw 才可读取、订阅或通过 `send_agent` 向该聊天/终端智能体追加任务（聊天智能体忙碌时默认排队，支持 `now: true` 插队引导）。默认不向 OpenClaw 公开未授权会话；取消接管不会关闭原会话，远程 `close_agent` 也不会关闭已接管会话。
 - 「紧急停止」清除待审批项并暂停指令、聊天轮询、Node 远程直控与订阅回传。现有终端与会话继续运行，重新启用后已有订阅与 Node 连接恢复。
-- 在「军团 → OpenClaw Node 远程直控」中开启开关后，Clawca 后台 Worker 会以原生 `role=node` 角色常驻连接云端 Gateway，支持手机端或其他 OpenClaw 会话通过 `orca.*` 命令直控本机 Orca（支持一键复制 `gateway.nodes.commands.allow` 白名单，以及独立 Node 设置码配对）。
+- 在「军团 → OpenClaw Node 远程直控」中开启开关后，Clawca 后台 Worker 会以原生 `role=node` 角色常驻连接云端 Gateway，支持手机端或其他 OpenClaw 会话通过 `orca.*` 命令直控本机 Orca（含 `orca.*_automation` 定时自动化编排，支持一键复制 `gateway.nodes.commands.allow` 白名单与独立 Node 设置码配对），并在订阅智能体状态变化时主动通过 `node.event` 上报 `orca.agent.status`。
+- 在「军团 → 定时自动化（Orca Automations）」中可直接查看、启停或删除 Clawca 创建的定时任务；远程指令仅允许修改或删除 Clawca 自己创建的自动化，保护用户手动创建的任务。
 - 升级到 v0.7.1 后，旧版本地缓存和军团记录缺少可靠归属，不会自动载入。网关历史可以重新同步。更换服务地址会清除原连接凭据。
 - 消息提交后遇到超时，请先核对云端历史，避免重复下发任务。
 
@@ -93,6 +94,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | **会话管理与消息重试** | 新建会话、本地改名与置顶、分会话加密草稿、失败重试、编辑重发、引用与消息耗时 | ✅ `v0.8.1` 已完成 |
 | **接管本机智能体与追加任务** | 逐个授权接管本机 Orca 聊天/终端智能体、`send_agent` 追加任务（支持聊天排队与 `--now` 插队）、聊天对话读取与订阅去重回传 | ✅ `v0.9.0` 已完成 |
 | **OpenClaw Node 远程直控** | 后台原生 `role=node` 常驻连接、`orca.*` 远程调用路由（`node.invoke.request/result`）、独立 Ed25519 配对与调用审计 | ✅ `v0.10.0` 已完成 |
+| **Node 事件推送与定时自动化** | `node.event` 主动推送（`orca.node.ready` / `orca.agent.status`）+ Orca Automations 定时任务编排与非插件任务防误改保护 | ✅ `v0.11.0` 已完成 |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 
