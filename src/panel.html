@@ -2861,7 +2861,10 @@
       let draftVersion = 0
       function draftRequest(key, text) {
         const [serverUrl, sessionKey] = JSON.parse(key)
-        return orca.plugin.request('clawca.draft', { serverUrl, sessionKey, text })
+        // Orca rejects undefined fields. Omit text to read, keep '' to clear.
+        const input = { serverUrl, sessionKey }
+        if (text !== undefined) input.text = text
+        return orca.plugin.request('clawca.draft', input)
       }
 
       function draftWarning(key) {

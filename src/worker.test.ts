@@ -5,7 +5,8 @@ import { ORCA_NODE_COMMANDS } from './node-session'
 import { CLAWCA_VERSION } from './protocol'
 import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { plugin } from 'orca'
+import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import { buildDeviceAuthPayload } from './setup-code'
 import { createWorkerActivator, deactivate } from './worker'
 
@@ -961,6 +962,35 @@ test('failed HTTP turns and error details stay out of retry context', async () =
   await worker.request('clawca.sendMessage', { text: 'edited' })
   assert.deepEqual(JSON.parse(bodies[1]).messages, [{ role: 'user', content: 'edited' }])
   await worker.deactivate()
+})
+
+test('panel draft reads omit text and draft clears send an empty string through Orca', async () => {
+  // Direct worker.request calls skip the panel bridge's JSON validation.
+  const { readFileSync } = await import('node:fs')
+  const { compileFunction } = await import('node:vm')
+  const html = readFileSync('src/panel.html', 'utf8')
+  const source = html.match(/function draftRequest\([^)]*\) \{[\s\S]*?\n      \}/)
+  assert.ok(source)
+  const request = compileFunction(`return ${source[0]}`, ['orca'])({ plugin })
+  const scope = { serverUrl: 'https://one.test', sessionKey: 'main' }
+  const key = JSON.stringify([scope.serverUrl, scope.sessionKey])
+  const seen: unknown[] = []
+  const host = mockHost({ requests: {
+    'clawca.draft': (input) => {
+      seen.push(input)
+      return { text: input.text ?? '已保存' }
+    }
+  } })
+  const panel = await mount(() => null, { host })
+  try {
+    assert.equal((await request(key)).text, '已保存')
+    await request(key, '新草稿')
+    await request(key, '')
+    assert.deepEqual(seen, [scope, { ...scope, text: '新草稿' }, { ...scope, text: '' }])
+    assert.deepEqual(host.refusals, [])
+  } finally {
+    panel.unmount()
+  }
 })
 
 test('encrypted text drafts survive worker reload and clear only the requested conversation', async () => {
