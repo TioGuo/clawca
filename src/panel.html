@@ -1155,6 +1155,41 @@
         color: var(--danger);
       }
 
+      .node-log-item {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .node-log-cmd {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      details.node-pair-box {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+
+      details.node-pair-box summary {
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--fg);
+      }
+
+      details.node-pair-box[open] summary {
+        margin-bottom: 8px;
+      }
+
       .hidden {
         display: none !important;
       }
@@ -1279,6 +1314,43 @@
               <button id="btnSyncProtocol" class="btn btn-primary btn-xs" type="button">
                 同步项目与指挥协议给 OpenClaw
               </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h2 class="card-title">OpenClaw Node 远程直控</h2>
+              <span id="nodeStatusBadge" class="status-pill">未启用</span>
+            </div>
+            <p class="card-desc">
+              以原生 <code>role=node</code> 角色常驻连接 Gateway，支持手机端或其他会话无弹窗直控本机 Orca（遵循上方指挥与紧急停止策略）。
+            </p>
+            <div id="nodeDetailText" class="agent-meta">未启用 OpenClaw Node 远程直控</div>
+            <div class="row">
+              <button id="btnNodeToggle" class="btn btn-primary btn-xs" type="button">启用 Node 直控</button>
+              <button id="btnNodeReconnect" class="btn btn-xs hidden" type="button">重连</button>
+              <button id="btnCopyNodeAllow" class="btn btn-ghost btn-xs" type="button" title="复制 OpenClaw Gateway 命令白名单 JSON">复制命令白名单</button>
+            </div>
+            <details id="nodePairDetails" class="node-pair-box">
+              <summary>Node 设置码配对 / 凭据管理</summary>
+              <div style="display: flex; flex-direction: column; gap: 8px">
+                <div id="nodeDeviceMeta" class="agent-meta">尚未生成 Node 设备身份</div>
+                <div class="field">
+                  <label for="nodeSetupCodeInput">Node 配对设置码（可选）</label>
+                  <textarea id="nodeSetupCodeInput" placeholder="粘贴 eyJ1cmwi... 或 oc-pair://... 单独为 Node 角色配对"></textarea>
+                </div>
+                <div class="row">
+                  <button id="btnPairNodeCode" class="btn btn-primary btn-xs" type="button">配对 Node</button>
+                  <button id="btnClearNodeToken" class="btn btn-danger btn-xs hidden" type="button">清除 Node 凭据</button>
+                </div>
+              </div>
+            </details>
+            <div id="nodeInvokesWrap" class="hidden" style="display: flex; flex-direction: column; gap: 6px">
+              <div class="row-between">
+                <span class="hint">最近远程调用</span>
+                <span id="nodeInvokesCount" class="hint">0 条</span>
+              </div>
+              <div id="nodeInvokesList" style="display: flex; flex-direction: column; gap: 6px"></div>
             </div>
           </div>
 
@@ -1423,6 +1495,15 @@
             godMode: 'approve',
             agents: [],
             pendingActions: []
+          },
+          node: {
+            enabled: false,
+            status: 'disabled',
+            detail: '未启用 OpenClaw Node 远程直控',
+            nodeDeviceIdShort: null,
+            hasNodeDeviceToken: false,
+            commands: [],
+            recentInvokes: []
           }
         },
         tab: 'chat',
@@ -1430,6 +1511,7 @@
         syncing: false,
         loadingMore: false,
         syncingProtocol: false,
+        nodeBusy: false,
         discovering: false,
         discoveredAgents: [],
         discoverError: '',
@@ -1478,6 +1560,18 @@
         modeApprove: $('modeApprove'),
         modeAuto: $('modeAuto'),
         btnSyncProtocol: $('btnSyncProtocol'),
+        nodeStatusBadge: $('nodeStatusBadge'),
+        nodeDetailText: $('nodeDetailText'),
+        btnNodeToggle: $('btnNodeToggle'),
+        btnNodeReconnect: $('btnNodeReconnect'),
+        btnCopyNodeAllow: $('btnCopyNodeAllow'),
+        nodeDeviceMeta: $('nodeDeviceMeta'),
+        nodeSetupCodeInput: $('nodeSetupCodeInput'),
+        btnPairNodeCode: $('btnPairNodeCode'),
+        btnClearNodeToken: $('btnClearNodeToken'),
+        nodeInvokesWrap: $('nodeInvokesWrap'),
+        nodeInvokesCount: $('nodeInvokesCount'),
+        nodeInvokesList: $('nodeInvokesList'),
         teamPendingCard: $('teamPendingCard'),
         teamPendingList: $('teamPendingList'),
         teamCountText: $('teamCountText'),
@@ -2465,6 +2559,96 @@
         }
 
         renderDiscoverList(agents)
+        renderNode()
+      }
+
+      function renderNode() {
+        const node = state.snapshot.node || {
+          enabled: false,
+          status: 'disabled',
+          detail: '未启用 OpenClaw Node 远程直控',
+          nodeDeviceIdShort: null,
+          hasNodeDeviceToken: false,
+          commands: [],
+          recentInvokes: []
+        }
+        const cfg = state.snapshot.config
+        const team = state.snapshot.team || { godMode: 'approve' }
+        const httpOnly = cfg.protocol === 'openai-http'
+        const canEnable = Boolean(cfg.serverUrl) && !httpOnly && team.godMode !== 'off'
+
+        let pillClass = 'status-pill'
+        let pillText = '未启用'
+        if (node.status === 'connected') {
+          pillClass += ' connected'
+          pillText = 'Node 在线'
+        } else if (node.status === 'connecting') {
+          pillClass += ' busy'
+          pillText = '连接中'
+        } else if (node.status === 'pairing') {
+          pillClass += ' busy'
+          pillText = '等待配对'
+        } else if (node.status === 'error') {
+          pillClass += ' error'
+          pillText = '连接异常'
+        } else if (node.status === 'disconnected' && node.enabled) {
+          pillText = '已断开'
+        }
+
+        els.nodeStatusBadge.className = pillClass
+        els.nodeStatusBadge.textContent = pillText
+        els.nodeDetailText.textContent = node.detail || ''
+
+        els.btnNodeToggle.disabled = state.nodeBusy || (!node.enabled && !canEnable)
+        els.btnNodeToggle.className = node.enabled ? 'btn btn-danger btn-xs' : 'btn btn-primary btn-xs'
+        els.btnNodeToggle.textContent = state.nodeBusy
+          ? '处理中...'
+          : node.enabled
+            ? '停用 Node'
+            : '启用 Node 直控'
+
+        els.btnNodeReconnect.classList.toggle('hidden', !node.enabled || team.godMode === 'off')
+        els.btnNodeReconnect.disabled = state.nodeBusy || !canEnable
+
+        const deviceParts = []
+        if (node.nodeDeviceIdShort) deviceParts.push(`Node 设备 ID：${node.nodeDeviceIdShort}`)
+        if (node.hasNodeDeviceToken) deviceParts.push('已保存 Node 设备凭据')
+        els.nodeDeviceMeta.textContent =
+          deviceParts.length > 0 ? deviceParts.join(' · ') : '尚未生成 Node 设备身份（首次启用或配对时自动创建）'
+
+        els.btnPairNodeCode.disabled = state.nodeBusy || !els.nodeSetupCodeInput.value.trim()
+        els.btnClearNodeToken.classList.toggle('hidden', !node.hasNodeDeviceToken)
+        els.btnClearNodeToken.disabled = state.nodeBusy
+
+        const invokes = Array.isArray(node.recentInvokes) ? [...node.recentInvokes].reverse().slice(0, 5) : []
+        els.nodeInvokesWrap.classList.toggle('hidden', invokes.length === 0)
+        els.nodeInvokesCount.textContent = `${invokes.length} 条`
+        els.nodeInvokesList.innerHTML = ''
+        for (const item of invokes) {
+          const row = document.createElement('div')
+          row.className = 'node-log-item'
+          const head = document.createElement('div')
+          head.className = 'row-between'
+          const cmdEl = document.createElement('span')
+          cmdEl.className = 'node-log-cmd'
+          cmdEl.textContent = item.command
+          const stEl = document.createElement('span')
+          stEl.className = `status-pill ${item.status === 'ok' ? 'connected' : item.status === 'approval_required' ? 'busy' : 'error'}`
+          stEl.textContent =
+            item.status === 'ok' ? '成功' : item.status === 'approval_required' ? '待审批' : '失败'
+          head.appendChild(cmdEl)
+          head.appendChild(stEl)
+          row.appendChild(head)
+
+          const summary = document.createElement('div')
+          summary.className = 'agent-meta'
+          const t = item.at
+            ? new Date(item.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+            : ''
+          summary.textContent = t ? `${t} · ${item.summary}` : item.summary
+          row.appendChild(summary)
+          els.nodeInvokesList.appendChild(row)
+        }
       }
 
       function renderDiscoverList(managedAgents) {
@@ -3086,6 +3270,75 @@
         }
       }
 
+      async function toggleNodeEnabled() {
+        if (state.nodeBusy) return
+        const nextEnabled = !(state.snapshot.node && state.snapshot.node.enabled)
+        state.nodeBusy = true
+        renderNode()
+        try {
+          state.snapshot = await orca.plugin.request(
+            'clawca.setNodeEnabled',
+            { enabled: nextEnabled },
+            { timeoutMs: 35_000 }
+          )
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.nodeBusy = false
+          renderAll(false)
+        }
+      }
+
+      async function reconnectNode() {
+        if (state.nodeBusy) return
+        state.nodeBusy = true
+        renderNode()
+        try {
+          state.snapshot = await orca.plugin.request('clawca.reconnectNode', undefined, {
+            timeoutMs: 35_000
+          })
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.nodeBusy = false
+          renderAll(false)
+        }
+      }
+
+      async function pairNodeWithSetupCode() {
+        const setupCode = els.nodeSetupCodeInput.value.trim()
+        if (!setupCode || state.nodeBusy) return
+        state.nodeBusy = true
+        renderNode()
+        try {
+          state.snapshot = await orca.plugin.request(
+            'clawca.pairNodeWithSetupCode',
+            { setupCode },
+            { timeoutMs: 45_000 }
+          )
+          if (state.snapshot.node && state.snapshot.node.status === 'connected') {
+            els.nodeSetupCodeInput.value = ''
+          }
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+        } finally {
+          state.nodeBusy = false
+          renderAll(false)
+        }
+      }
+
+      async function clearNodeToken() {
+        if (state.nodeBusy) return
+        state.nodeBusy = true
+        renderNode()
+        try {
+          state.snapshot = await orca.plugin.request('clawca.clearNodeToken')
+        } finally {
+          state.nodeBusy = false
+          renderAll(false)
+        }
+      }
+
       // Event bindings
       els.tabChat.addEventListener('click', () => setTab('chat'))
       els.tabTeam.addEventListener('click', () => setTab('team'))
@@ -3095,6 +3348,18 @@
       els.modeAuto.addEventListener('click', () => void setGodMode('auto'))
       els.btnSyncProtocol.addEventListener('click', () => void syncTeamProtocol())
       els.btnDiscoverAgents.addEventListener('click', () => void discoverAgents())
+      els.btnNodeToggle.addEventListener('click', () => void toggleNodeEnabled())
+      els.btnNodeReconnect.addEventListener('click', () => void reconnectNode())
+      els.btnPairNodeCode.addEventListener('click', () => void pairNodeWithSetupCode())
+      els.btnClearNodeToken.addEventListener('click', () => void clearNodeToken())
+      els.nodeSetupCodeInput.addEventListener('input', () => renderNode())
+      els.btnCopyNodeAllow.addEventListener('click', () => {
+        const cmds =
+          (state.snapshot.node && Array.isArray(state.snapshot.node.commands) && state.snapshot.node.commands.length > 0)
+            ? state.snapshot.node.commands
+            : ['orca.status', 'orca.list_projects', 'orca.list_agents', 'orca.spawn_agent', 'orca.send_agent', 'orca.read_agent', 'orca.subscribe_agent', 'orca.unsubscribe_agent', 'orca.close_agent']
+        void copyText(JSON.stringify({ gateway: { nodes: { commands: { allow: cmds } } } }, null, 2), els.btnCopyNodeAllow)
+      })
       els.btnPing.addEventListener('click', () => void testConnection())
       els.btnSyncHistory.addEventListener('click', () => void syncHistory())
       els.btnSearchToggle.addEventListener('click', () => {
