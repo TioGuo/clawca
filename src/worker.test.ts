@@ -1639,3 +1639,349 @@ test('OpenClaw node rejects mismatched setup code server and surfaces pairing_re
 
   await worker.deactivate()
 })
+
+test('OpenClaw node emits orca.node.ready and orca.agent.status via node.event only for subscribed agents', async () => {
+  const nodeEvents: Array<{ event: string; payload: Record<string, unknown> }> = []
+  const socketsByIndex = new Map<number, MockSocketHandle>()
+  let nodeSocketIdx = -1
+  const invokeResults = new Map<string, Record<string, unknown>>()
+
+  const { WebSocketImpl } = createMockWebSocketClass(
+    (frame, emit, socketIndex) => {
+      if (frame.method === 'connect') {
+        const params = frame.params as { role?: string }
+        if (params.role === 'node') nodeSocketIdx = socketIndex
+        emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 4 } })
+        return
+      }
+      if (frame.method === 'node.event') {
+        const p = frame.params as { event: string; payloadJSON?: string }
+        nodeEvents.push({
+          event: p.event,
+          payload: p.payloadJSON ? (JSON.parse(p.payloadJSON) as Record<string, unknown>) : {}
+        })
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+        return
+      }
+      if (frame.method === 'node.invoke.result') {
+        const p = frame.params as Record<string, unknown>
+        if (typeof p.id === 'string') invokeResults.set(p.id, p)
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+        return
+      }
+      if (frame.method === 'chat.send') {
+        emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'evt-chat-1' } })
+        emit({
+          type: 'event',
+          event: 'chat',
+          payload: {
+            runId: 'evt-chat-1',
+            sessionKey: 'agent:main:main',
+            state: 'final',
+            message: { content: 'ok' }
+          }
+        })
+      }
+    },
+    (handle, idx) => {
+      socketsByIndex.set(idx, handle)
+    }
+  )
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://events.openclaw.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main',
+      godMode: 'auto'
+    },
+    secrets: { 'openclaw.token': 'tok-evt' },
+    results: {
+      'project.list': () => ({
+        projects: [{ id: 'proj-1', name: 'Clawca', kind: 'git', hostId: 'local', path: '/Clawca' }],
+        truncated: false
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'main',
+            project: 'Clawca',
+            projectId: 'proj-1',
+            path: '/Clawca',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      }),
+      'workspace.readContext': () => ({
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'Clawca',
+        terminals: []
+      }),
+      'agent.launch': () => ({ terminalId: 'term-evt-1' }),
+      'terminal.read': () => ({ lines: ['BUILD GREEN 100%'], truncated: false })
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  const enabled = await worker.request('clawca.setNodeEnabled', { enabled: true })
+  assert.equal(enabled.node.status, 'connected')
+  await new Promise((r) => setTimeout(r, 30))
+  assert.ok(nodeEvents.some((e) => e.event === 'orca.node.ready'))
+
+  const nodeSocket = socketsByIndex.get(nodeSocketIdx)!
+  nodeSocket.pushEvent('node.invoke.request', {
+    id: 'inv-evt-spawn',
+    nodeId: 'node-evt',
+    command: 'orca.spawn_agent',
+    paramsJSON: JSON.stringify({ projectName: 'Clawca', agent: 'codex', prompt: 'build' })
+  })
+  for (let i = 0; i < 30 && !invokeResults.has('inv-evt-spawn'); i++) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.equal(invokeResults.get('inv-evt-spawn')?.ok, true)
+
+  // Unsubscribed agent finishes -> NO orca.agent.status event emitted.
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'pane-evt',
+    terminalId: 'term-evt-1',
+    state: 'done',
+    receivedAt: 1000
+  })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(nodeEvents.filter((e) => e.event === 'orca.agent.status').length, 0)
+
+  // Subscribe agent -> next watched transition emits orca.agent.status via node.event.
+  await worker.request('clawca.toggleAgentSubscription', {
+    terminalId: 'term-evt-1',
+    subscribed: true
+  })
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'pane-evt',
+    terminalId: 'term-evt-1',
+    state: 'done',
+    receivedAt: 2000
+  })
+  await new Promise((r) => setTimeout(r, 60))
+
+  const statusEvents = nodeEvents.filter((e) => e.event === 'orca.agent.status')
+  assert.equal(statusEvents.length, 1)
+  assert.equal(statusEvents[0]?.payload.agentId, 'term-evt-1')
+  assert.equal(statusEvents[0]?.payload.kind, 'terminal')
+  assert.ok(String(statusEvents[0]?.payload.output).includes('BUILD GREEN 100%'))
+
+  const snap = await worker.request('clawca.state')
+  assert.ok(snap.node.eventsSentCount >= 2)
+  assert.ok(typeof snap.node.lastEventSentAt === 'number')
+  await worker.deactivate()
+})
+
+test('Orca automation commands support CRUD and protect non-Clawca automations from remote edits', async () => {
+  const socketsByIndex = new Map<number, MockSocketHandle>()
+  let nodeSocketIdx = -1
+  const invokeResults = new Map<string, Record<string, unknown>>()
+  const store = [
+    {
+      id: 'auto-user-1',
+      name: '用户自建巡检',
+      agent: 'claude',
+      prompt: '检查依赖',
+      promptTruncated: false,
+      projectId: 'proj-1',
+      hostId: 'local',
+      workspaceId: null,
+      workspaceMode: 'existing' as const,
+      schedule: '0 9 * * 1',
+      timezone: 'Asia/Shanghai',
+      enabled: true,
+      nextRunAt: 9000,
+      lastRunAt: null,
+      createdByThisPlugin: false
+    }
+  ]
+
+  const { WebSocketImpl } = createMockWebSocketClass(
+    (frame, emit, socketIndex) => {
+      if (frame.method === 'connect') {
+        const params = frame.params as { role?: string }
+        if (params.role === 'node') nodeSocketIdx = socketIndex
+        emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 4 } })
+        return
+      }
+      if (frame.method === 'node.event') {
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+        return
+      }
+      if (frame.method === 'node.invoke.result') {
+        const p = frame.params as Record<string, unknown>
+        if (typeof p.id === 'string') invokeResults.set(p.id, p)
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+      }
+    },
+    (handle, idx) => {
+      socketsByIndex.set(idx, handle)
+    }
+  )
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://auto.openclaw.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main',
+      godMode: 'approve'
+    },
+    secrets: { 'openclaw.token': 'tok-auto' },
+    results: {
+      'project.list': () => ({
+        projects: [{ id: 'proj-1', name: 'Clawca', kind: 'git', hostId: 'local', path: '/Clawca' }],
+        truncated: false
+      }),
+      'workspace.list': () => ({ workspaces: [], truncated: false }),
+      'automation.list': () => ({ automations: store.map((a) => ({ ...a })), truncated: false }),
+      'automation.create': (params: {
+        name: string
+        prompt: string
+        agent: string
+        schedule: string
+        projectId?: string
+        timezone?: string
+        enabled?: boolean
+      }) => {
+        const id = `auto-clawca-${store.length}`
+        store.push({
+          id,
+          name: params.name,
+          agent: params.agent,
+          prompt: params.prompt,
+          promptTruncated: false,
+          projectId: params.projectId ?? null,
+          hostId: 'local',
+          workspaceId: null,
+          workspaceMode: 'existing',
+          schedule: params.schedule,
+          timezone: params.timezone ?? 'Asia/Shanghai',
+          enabled: params.enabled ?? true,
+          nextRunAt: 10000,
+          lastRunAt: null,
+          createdByThisPlugin: true
+        })
+        return { automationId: id }
+      },
+      'automation.update': (params: { automationId: string; enabled?: boolean; name?: string }) => {
+        const item = store.find((a) => a.id === params.automationId)
+        if (!item) return { updated: false, reason: 'changed' as const }
+        if (typeof params.enabled === 'boolean') item.enabled = params.enabled
+        if (typeof params.name === 'string') item.name = params.name
+        return { updated: true }
+      },
+      'automation.delete': (params: { automationId: string }) => {
+        const idx = store.findIndex((a) => a.id === params.automationId)
+        if (idx < 0) return { deleted: false, reason: 'changed' as const }
+        store.splice(idx, 1)
+        return { deleted: true }
+      }
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  await worker.request('clawca.setNodeEnabled', { enabled: true })
+  const nodeSocket = socketsByIndex.get(nodeSocketIdx)!
+  const invoke = async (id: string, command: string, params: Record<string, unknown> = {}) => {
+    nodeSocket.pushEvent('node.invoke.request', {
+      id,
+      nodeId: 'node-auto',
+      command,
+      paramsJSON: JSON.stringify(params)
+    })
+    for (let i = 0; i < 30; i++) {
+      const res = invokeResults.get(id)
+      if (res) return res
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    throw new Error(`timeout ${id}`)
+  }
+
+  // Read-only list works in approve mode.
+  const listed = await invoke('inv-auto-list', 'orca.list_automations')
+  assert.equal(listed.ok, true)
+  assert.equal(JSON.parse(String(listed.payloadJSON)).automations.length, 1)
+
+  // Mutating create in approve mode queues approval.
+  const blockedCreate = await invoke('inv-auto-create-approve', 'orca.create_automation', {
+    name: '每日构建',
+    projectName: 'Clawca',
+    agent: 'codex',
+    schedule: '0 8 * * *',
+    prompt: '运行全部测试'
+  })
+  assert.equal(blockedCreate.ok, false)
+  assert.equal((blockedCreate.error as { code: string }).code, 'APPROVAL_REQUIRED')
+
+  // Switch to auto -> create, update, delete Clawca automation succeed; non-Clawca protected!
+  await worker.request('clawca.setGodMode', { mode: 'auto' })
+  const created = await invoke('inv-auto-create', 'orca.create_automation', {
+    name: '每日构建',
+    projectName: 'Clawca',
+    agent: 'codex',
+    schedule: '0 8 * * *',
+    prompt: '运行全部测试'
+  })
+  assert.equal(created.ok, true)
+  const createdId = JSON.parse(String(created.payloadJSON)).automationId as string
+  assert.equal(createdId, 'auto-clawca-1')
+
+  // Protect user-created automation from remote update & delete.
+  const deniedUpdate = await invoke('inv-auto-upd-user', 'orca.update_automation', {
+    automationId: 'auto-user-1',
+    enabled: false
+  })
+  assert.equal(deniedUpdate.ok, false)
+  assert.ok((deniedUpdate.error as { message: string }).message.includes('Clawca 创建'))
+
+  const deniedDelete = await invoke('inv-auto-del-user', 'orca.delete_automation', {
+    automationId: 'auto-user-1'
+  })
+  assert.equal(deniedDelete.ok, false)
+
+  // Update & delete Clawca-created automation succeed.
+  const okUpdate = await invoke('inv-auto-upd-own', 'orca.update_automation', {
+    automationId: createdId,
+    enabled: false
+  })
+  assert.equal(okUpdate.ok, true)
+
+  const panelList = await worker.request('clawca.listAutomations')
+  assert.equal(panelList.supported, true)
+  assert.equal(panelList.automations.length, 2)
+  assert.equal(panelList.automations[0]?.id, createdId)
+  assert.equal(panelList.automations[0]?.enabled, false)
+
+  const toggled = await worker.request('clawca.toggleAutomation', {
+    automationId: createdId,
+    enabled: true
+  })
+  assert.equal(toggled.ok, true)
+  assert.equal(toggled.automations.find((a) => a.id === createdId)?.enabled, true)
+
+  const okDelete = await invoke('inv-auto-del-own', 'orca.delete_automation', {
+    automationId: createdId
+  })
+  assert.equal(okDelete.ok, true)
+  assert.equal((await worker.request('clawca.listAutomations')).automations.length, 1)
+
+  await worker.deactivate()
+})
