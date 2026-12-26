@@ -55,7 +55,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
      ```bash
      orca plugin dev load .
      ```
-   > 首次加载时请检查 Orca 列出的插件存储、钥匙串、设置、工作区、终端和智能体权限。确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
+   > 首次加载时请检查 Orca 列出的插件存储、钥匙串、设置、工作区、终端、智能体和自动化权限。确认后附带 Orca 给出的 `--approve <fingerprint>` 即可启用。
 2. **打开 Clawca 侧边栏面板**：点击 Orca 右侧活动栏的 **Clawca 鲸钳图标**（或运行 `orca plugin open tioguo.clawca --panel chat`）。
 3. **连接云端 OpenClaw**（二选一）：
    - **设置码一键配对（推荐）**：在云端 OpenClaw 打开 **「设置 → 设备 → 连接设备 → 复制设置码」**，粘贴到 Clawca 的 **「设置码一键连接」** 输入框并点 **「使用设置码连接」**（自动完成 Ed25519 设备配对并在系统钥匙串加密保存设备凭据）。
@@ -101,6 +101,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | **Node 事件推送与定时自动化** | `node.event` 主动推送（`orca.node.ready` / `orca.agent.status`）+ Orca Automations 定时任务编排与非插件任务防误改保护 | ✅ `v0.11.0` 已完成 |
 | **正式版与 OpenClaw Skill** | 统一客户端版本、内置 `skills/clawca-orca/SKILL.md` 与面板一键复制 Skill，全量 19 项回归测试通过 | ✅ `v1.0.0` 已完成 |
 | **加密草稿恢复** | 修复打开或切换会话时的草稿读取错误，补充面板请求回归测试 | ✅ `v1.0.1` 已完成 |
+| **授权与消息可靠性** | 撤销接管、按地址隔离凭据、匹配 WS 回复、并发审批和回传重试 | ✅ `v1.0.2` 已完成 |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 

@@ -11,6 +11,30 @@
 
 ---
 
+## [1.0.2] - 2026-12-27
+
+**升级前请准备好设置码或 Gateway Token。** 从 v1.0.1 及更早版本升级时，请核对服务器地址并重新配对或输入 Token。独立配对的 Node 也需重新配对。旧凭据缺少服务器归属信息，保留在原加密存储中，不会自动迁移。插件未新增权限。
+
+### 安全修复
+
+- 取消接管或取消订阅后，尚未完成的读取不会恢复授权或继续回传内容。已经发出的请求无法撤回。
+- Gateway Token、聊天和 Node 设备令牌、权限范围按服务器地址分开存取。直接修改 Orca 宿主设置也会断开旧连接。
+
+### 可靠性修复
+
+- WebSocket 长连接与临时连接等待 `chat.send` 确认，仅接收会话和运行 ID 都匹配的事件。
+- 审批入队、批准、拒绝和清空按顺序写入，防止并发覆盖或重复批准。队列保留最近 20 项。
+- 订阅消息成功后才写入去重记录。后续轮询或重复事件可用相同请求标识重试，终端依赖事件重发。HTTP 服务端需要支持 `Idempotency-Key` 才能防止响应丢失时重复处理。
+
+### 验证与文档
+
+- 27 项模拟测试、TypeScript 和 Orca 插件检查通过。未连接真实云端或使用真实凭据。
+- 更新协作规范、发布流程和升级指南。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.0.1...v1.0.2)
+
+---
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed
@@ -203,8 +227,8 @@
   - Token 通过 Orca `secrets:own` 加密存入 OS 钥匙串
   - 对话记录与连接状态持久化在 `storage:own`
   - 实时同步底部状态栏 `Clawca · 在线 / 离线 / 未配置` 并提供命令面板 `Clawca: Test Cloud OpenClaw Connection`
-- 新增 Orca 侧边栏面板 [`src/panel.tsx`](./src/panel.tsx)（对话页 + 连接配置页 + 流式回复 + Markdown 渲染）
-- 新增插件测试与场景检查 [`src/worker.test.ts`](./src/worker.test.ts)、[`src/panel.test.tsx`](./src/panel.test.tsx)、[`src/panel.check.ts`](./src/panel.check.ts)，全部通过 `orca plugin validate`、`orca plugin test` 与 `orca plugin check`
+- 新增 Orca 侧边栏面板 [`src/panel.tsx`](https://github.com/TioGuo/clawca/blob/v0.2.0/src/panel.tsx)（对话页 + 连接配置页 + 流式回复 + Markdown 渲染）
+- 新增插件测试与场景检查 [`src/worker.test.ts`](./src/worker.test.ts)、[`src/panel.test.tsx`](https://github.com/TioGuo/clawca/blob/v0.2.0/src/panel.test.tsx)、[`src/panel.check.ts`](https://github.com/TioGuo/clawca/blob/v0.2.0/src/panel.check.ts)，全部通过 `orca plugin validate`、`orca plugin test` 与 `orca plugin check`
 
 ---
 
