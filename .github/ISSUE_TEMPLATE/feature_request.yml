@@ -1,0 +1,54 @@
+name: 新功能建议
+description: 提出新功能想法、交互改进或 OpenClaw × Orca 联动能力扩展建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 功能描述 / 想解决什么问题
+      description: 描述使用场景与当前遇到的痛点。
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望方案或交互
+      description: 你希望这个功能如何工作、配置或呈现？
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 适用模块 / 范围（选填）
+      description: 可多选此建议涉及的功能范围。
+      multiple: true
+      options:
+        - 全部 / 整体体验
+        - 侧边栏对话与会话管理（草稿 / 附件 / 搜索 / 历史）
+        - 连接与配对（设置码 / Gateway WS / OpenAI HTTP）
+        - 工作区上下文与终端联动
+        - 军团总指挥（God Mode / 审批 / 接管本机智能体）
+        - OpenClaw Node 远程直控（role=node / orca.* / node.event）
+        - 定时自动化编排（Orca Automations）
+        - OpenClaw Skill（skills/clawca-orca）与文档
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 参考案例或补充说明（选填）
+      description: 可附同类产品参考、截图、草图或相关协议说明。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 Issues，确认没有重复建议。
+          required: true
