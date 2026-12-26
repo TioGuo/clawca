@@ -81,7 +81,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 - 在「军团 → OpenClaw Node 远程直控」中开启开关后，Clawca 后台 Worker 会以原生 `role=node` 角色常驻连接云端 Gateway，支持手机端或其他 OpenClaw 会话通过 `orca.*` 命令直控本机 Orca（含 `orca.*_automation` 定时自动化编排，支持一键复制 `gateway.nodes.commands.allow` 白名单与独立 Node 设置码配对），并在订阅智能体状态变化时主动通过 `node.event` 上报 `orca.agent.status`。
 - 在「军团 → 定时自动化（Orca Automations）」中可直接查看、启停或删除 Clawca 创建的定时任务；远程指令仅允许修改或删除 Clawca 自己创建的自动化，保护用户手动创建的任务。
 - **OpenClaw Skill**：仓库内置 [`skills/clawca-orca/SKILL.md`](./skills/clawca-orca/SKILL.md)，也可在「军团」面板点击 **「复制 OpenClaw Skill」** 直接粘贴到云端 OpenClaw。
-- 消息提交后遇到超时，请先核对云端历史，避免重复下发任务。
+- WebSocket 回复仅接收会话键和运行 ID 都匹配的事件。消息提交后遇到超时或缺少运行 ID，请先核对云端历史，避免重复下发任务。
 
 ## 核心规划方向
 
