@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   buildGodBriefMessage,
@@ -5,9 +6,17 @@ import {
   describeGodCommand,
   type GodCommand
 } from './god-protocol'
+import {
+  normalizeOrcaSessionId,
+  stripOrcaSessionPrefix,
+  type OrcaCliAdapter,
+  type OrcaCliReadResult
+} from './orca-cli'
 import type {
   AgentWatchState,
+  DiscoverableAgent,
   GodMode,
+  ManagedAgentKind,
   ManagedAgentRecord,
   PendingGodAction,
   TeamState
@@ -27,6 +36,27 @@ export function asGodMode(value: unknown): GodMode {
 
 export function stripAnsiCodes(text: string): string {
   return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '')
+}
+
+export function resolveAgentKind(rec: Pick<ManagedAgentRecord, 'kind'>): ManagedAgentKind {
+  return rec.kind === 'chat' ? 'chat' : 'terminal'
+}
+
+export function digestReportText(text: string): string | null {
+  const clean = text.trim()
+  if (!clean) return null
+  return createHash('sha256').update(clean).digest('hex').slice(0, 24)
+}
+
+export function matchesAgentTarget(rec: ManagedAgentRecord, rawTarget: string): boolean {
+  const target = rawTarget.trim()
+  if (!target) return false
+  if (rec.terminalId === target) return true
+  if (rec.orcaSessionId) {
+    if (rec.orcaSessionId === target) return true
+    if (stripOrcaSessionPrefix(rec.orcaSessionId) === stripOrcaSessionPrefix(target)) return true
+  }
+  return false
 }
 
 function makeId(prefix: string): string {
@@ -164,6 +194,400 @@ export async function readTerminalOutputById(
   }
 }
 
+export function formatTranscriptEntries(result: OrcaCliReadResult): {
+  output: string
+  entryCount: number
+  latestAssistant: string
+} {
+  const lines = result.entries.map((entry) => {
+    const label = entry.role === 'user' ? '用户' : entry.role === 'assistant' ? '助手' : entry.role
+    return `[${label}] ${entry.text}`
+  })
+  let output = lines.join('\n\n')
+  if (output.length > MAX_TERMINAL_REPORT_CHARS) {
+    output = `…（已截断较早对话）\n${output.slice(-MAX_TERMINAL_REPORT_CHARS)}`
+  }
+  const latestAssistantEntry = [...result.entries]
+    .reverse()
+    .find((entry) => entry.role === 'assistant' && entry.text.trim())
+  let latestAssistant = latestAssistantEntry?.text.trim() ?? ''
+  if (latestAssistant.length > MAX_TERMINAL_REPORT_CHARS) {
+    latestAssistant = `…（已截断前部内容）\n${latestAssistant.slice(-MAX_TERMINAL_REPORT_CHARS)}`
+  }
+  return {
+    output,
+    entryCount: result.entries.length,
+    latestAssistant
+  }
+}
+
+export async function readChatAgentLatestReply(
+  cli: OrcaCliAdapter,
+  orcaSessionId: string,
+  fallbackPreview?: string | null
+): Promise<{ replyText: string; entryCount: number; state: string | null }> {
+  try {
+    const res = await cli.readAgent(orcaSessionId, 12)
+    const formatted = formatTranscriptEntries(res)
+    const replyText =
+      formatted.latestAssistant || formatted.output || (fallbackPreview || '').trim()
+    return {
+      replyText,
+      entryCount: formatted.entryCount,
+      state: res.state
+    }
+  } catch {
+    return {
+      replyText: (fallbackPreview || '').trim(),
+      entryCount: 0,
+      state: null
+    }
+  }
+}
+
+function stateSortRank(state: string): number {
+  if (state === 'working') return 0
+  if (state === 'blocked' || state === 'waiting') return 1
+  return 2
+}
+
+export async function discoverLocalAgents(
+  orca: OrcaWorkerApi,
+  cli: OrcaCliAdapter
+): Promise<{ agents: DiscoverableAgent[]; error?: string }> {
+  const settings = await orca.settings.get()
+  const serverUrl = currentServer(settings)
+  const sessionKey = String(settings.sessionKey || '').trim() || 'agent:main:main'
+  const managed = (await readManagedAgents(orca)).filter(
+    (item) => item.serverUrl === serverUrl && item.sessionKey === sessionKey && item.state !== 'closed'
+  )
+
+  const isAlreadyManaged = (candidate: {
+    agentId: string
+    terminalId: string | null
+    orcaSessionId: string | null
+  }): boolean =>
+    managed.some(
+      (rec) =>
+        matchesAgentTarget(rec, candidate.agentId) ||
+        (candidate.terminalId ? matchesAgentTarget(rec, candidate.terminalId) : false) ||
+        (candidate.orcaSessionId ? matchesAgentTarget(rec, candidate.orcaSessionId) : false)
+    )
+
+  const results: DiscoverableAgent[] = []
+  const byTerminalId = new Map<string, DiscoverableAgent>()
+  const bySessionId = new Map<string, DiscoverableAgent>()
+  let cliError: string | undefined
+
+  try {
+    const cliAgents = await cli.listAgents()
+    for (const item of cliAgents) {
+      const normalizedSession = normalizeOrcaSessionId(item.orcaSessionId)
+      const isTerminal = item.kind === 'terminal'
+      const agentId = isTerminal && item.terminalId ? item.terminalId : normalizedSession
+      const record: DiscoverableAgent = {
+        agentId,
+        kind: item.kind,
+        agent: item.agent,
+        state: item.state,
+        title: item.title,
+        projectName: item.repo,
+        workspaceName: item.workspace,
+        workspaceId: item.worktreeId,
+        orcaSessionId: normalizedSession,
+        paneKey: item.paneKey,
+        terminalId: item.terminalId,
+        preview: item.lastAssistantMessage ? item.lastAssistantMessage.slice(0, 140) : null,
+        updatedAt: item.updatedAt,
+        alreadyManaged: isAlreadyManaged({
+          agentId,
+          terminalId: item.terminalId,
+          orcaSessionId: normalizedSession
+        })
+      }
+      results.push(record)
+      bySessionId.set(stripOrcaSessionPrefix(normalizedSession), record)
+      if (item.terminalId) {
+        byTerminalId.set(item.terminalId, record)
+      }
+    }
+  } catch (err) {
+    cliError = err instanceof Error ? err.message : String(err)
+  }
+
+  if (orca.host.has('agents.list')) {
+    const workspaces = orca.host.has('workspace.list')
+      ? ((await orca.host.call('workspace.list', {}).catch(() => null))?.workspaces ?? [])
+      : []
+    const targets =
+      workspaces.length > 0
+        ? workspaces.slice(0, 25).map((ws) => ({
+            id: ws.id,
+            name: ws.name,
+            project: ws.project ?? null
+          }))
+        : [{ id: undefined as string | undefined, name: null as string | null, project: null as string | null }]
+
+    const batches = await Promise.allSettled(
+      targets.map(async (ws) => {
+        const res = await orca.host.call(
+          'agents.list',
+          ws.id ? { workspaceId: ws.id } : {}
+        )
+        return { ws, agents: res?.agents ?? [] }
+      })
+    )
+
+    for (const batch of batches) {
+      if (batch.status !== 'fulfilled') continue
+      const { ws, agents } = batch.value
+      for (const a of agents) {
+        const termId = typeof a.terminalId === 'string' && a.terminalId.trim() ? a.terminalId.trim() : null
+        const rawSess = typeof a.sessionId === 'string' && a.sessionId.trim() ? a.sessionId.trim() : null
+        const normalizedSess = rawSess ? normalizeOrcaSessionId(rawSess) : null
+        const existing =
+          (termId ? byTerminalId.get(termId) : undefined) ??
+          (rawSess ? bySessionId.get(stripOrcaSessionPrefix(rawSess)) : undefined)
+
+        if (existing) {
+          if (termId && !existing.terminalId) {
+            existing.terminalId = termId
+            if (existing.kind === 'terminal') {
+              existing.agentId = termId
+            }
+            byTerminalId.set(termId, existing)
+          }
+          if (ws.id && !existing.workspaceId) existing.workspaceId = ws.id
+          if (ws.project && !existing.projectName) existing.projectName = ws.project
+          if (ws.name && !existing.workspaceName) existing.workspaceName = ws.name
+          existing.alreadyManaged = isAlreadyManaged(existing)
+          continue
+        }
+
+        if (!termId) continue
+        const record: DiscoverableAgent = {
+          agentId: termId,
+          kind: 'terminal',
+          agent: a.agent || 'agent',
+          state: a.state,
+          title: a.task?.title || a.title || null,
+          projectName: ws.project,
+          workspaceName: ws.name,
+          workspaceId: ws.id ?? null,
+          orcaSessionId: normalizedSess,
+          paneKey: null,
+          terminalId: termId,
+          preview: a.task?.title || a.title || null,
+          updatedAt: a.stateStartedAt || null,
+          alreadyManaged: isAlreadyManaged({
+            agentId: termId,
+            terminalId: termId,
+            orcaSessionId: normalizedSess
+          })
+        }
+        results.push(record)
+        byTerminalId.set(termId, record)
+        if (rawSess) {
+          bySessionId.set(stripOrcaSessionPrefix(rawSess), record)
+        }
+      }
+    }
+  }
+
+  results.sort(
+    (a, b) =>
+      stateSortRank(a.state) - stateSortRank(b.state) ||
+      (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+  )
+
+  return { agents: results, ...(cliError ? { error: cliError } : {}) }
+}
+
+export async function adoptManagedAgent(
+  orca: OrcaWorkerApi,
+  cli: OrcaCliAdapter,
+  agentId: string,
+  sessionKey: string,
+  subscribe = false
+): Promise<ManagedAgentRecord> {
+  const settings = await orca.settings.get()
+  const serverUrl = currentServer(settings)
+  if (!serverUrl) {
+    throw new Error('请先连接 OpenClaw 服务器后再授权接管智能体')
+  }
+
+  const { agents: discovered } = await discoverLocalAgents(orca, cli)
+  const target = discovered.find(
+    (item) =>
+      item.agentId === agentId ||
+      (item.terminalId && item.terminalId === agentId) ||
+      (item.orcaSessionId &&
+        stripOrcaSessionPrefix(item.orcaSessionId) === stripOrcaSessionPrefix(agentId))
+  )
+  if (!target) {
+    throw new Error('未找到该本机智能体，请刷新列表后重试')
+  }
+
+  const existing = await readManagedAgents(orca)
+  const ownedActive = existing.find(
+    (item) =>
+      item.serverUrl === serverUrl &&
+      item.sessionKey === sessionKey &&
+      item.state !== 'closed' &&
+      matchesAgentTarget(item, target.agentId)
+  )
+  if (ownedActive) {
+    return ownedActive
+  }
+
+  const now = Date.now()
+  const baselineDigest = target.preview ? digestReportText(target.preview) : null
+  const record: ManagedAgentRecord = {
+    terminalId: target.agentId,
+    kind: target.kind,
+    adopted: true,
+    orcaSessionId: target.orcaSessionId,
+    paneKey: target.paneKey,
+    title: target.title,
+    workspaceId: target.workspaceId,
+    projectId: null,
+    projectName: target.projectName,
+    workspaceName: target.workspaceName,
+    agent: target.agent,
+    promptPreview: (target.title || target.preview || '').slice(0, 120),
+    state: target.state,
+    subscribed: Boolean(subscribe),
+    watchStates: [...DEFAULT_WATCH_STATES],
+    serverUrl,
+    sessionKey,
+    createdAt: now,
+    updatedAt: target.updatedAt ?? now,
+    lastReportedStateAt: target.updatedAt ?? now,
+    lastReportedDigest: baselineDigest
+  }
+
+  await saveManagedAgents(orca, [
+    ...existing.filter(
+      (item) =>
+        !(
+          item.serverUrl === serverUrl &&
+          item.sessionKey === sessionKey &&
+          matchesAgentTarget(item, record.terminalId)
+        )
+    ),
+    record
+  ])
+
+  return record
+}
+
+export async function unadoptManagedAgent(
+  orca: OrcaWorkerApi,
+  agentId: string,
+  sessionKey: string
+): Promise<boolean> {
+  const settings = await orca.settings.get()
+  const serverUrl = currentServer(settings)
+  const existing = await readManagedAgents(orca)
+  const target = existing.find(
+    (item) =>
+      item.serverUrl === serverUrl &&
+      item.sessionKey === sessionKey &&
+      matchesAgentTarget(item, agentId)
+  )
+  if (!target) return false
+  if (!target.adopted) {
+    throw new Error('仅支持对已接管的智能体取消接管；自建终端请使用关闭')
+  }
+  await saveManagedAgents(
+    orca,
+    existing.filter((item) => item !== target)
+  )
+  return true
+}
+
+export async function sendFollowUpToManagedAgent(
+  orca: OrcaWorkerApi,
+  cli: OrcaCliAdapter,
+  target: ManagedAgentRecord,
+  prompt: string,
+  now = false
+): Promise<Record<string, unknown>> {
+  const cleanPrompt = prompt.trim()
+  if (!cleanPrompt) {
+    throw new Error('追加任务内容不能为空')
+  }
+  const kind = resolveAgentKind(target)
+  const existing = await readManagedAgents(orca)
+
+  if (kind === 'chat') {
+    const sessionId = target.orcaSessionId || target.terminalId
+    if (!sessionId) {
+      throw new Error('缺少聊天智能体会话 ID，无法发送消息')
+    }
+    const res = await cli.sendChatAgent(sessionId, cleanPrompt, { now })
+    const updated = existing.map((item) =>
+      item.terminalId === target.terminalId &&
+      item.serverUrl === target.serverUrl &&
+      item.sessionKey === target.sessionKey
+        ? {
+            ...item,
+            state: 'working' as const,
+            promptPreview: cleanPrompt.slice(0, 120),
+            updatedAt: Date.now()
+          }
+        : item
+    )
+    await saveManagedAgents(orca, updated)
+    return {
+      ok: true,
+      action: 'send_agent',
+      agentId: target.terminalId,
+      terminalId: target.terminalId,
+      kind: 'chat',
+      accepted: res.accepted,
+      queued: Boolean(res.queued),
+      now: Boolean(now),
+      requestId: res.requestId ?? null,
+      state: res.state ?? 'working',
+      detail:
+        res.detail ??
+        (now ? '已向聊天智能体插队发送指令' : res.queued ? '聊天智能体忙碌中，指令已加入队列' : '指令已发送给聊天智能体')
+    }
+  }
+
+  if (!orca.host.has('terminal.sendText')) {
+    throw new Error('当前 Orca 版本不支持向终端发送指令')
+  }
+  const res = await orca.host.call('terminal.sendText', {
+    terminalId: target.terminalId,
+    text: cleanPrompt,
+    enter: true
+  })
+  const updated = existing.map((item) =>
+    item.terminalId === target.terminalId &&
+    item.serverUrl === target.serverUrl &&
+    item.sessionKey === target.sessionKey
+      ? {
+          ...item,
+          state: 'working' as const,
+          promptPreview: cleanPrompt.slice(0, 120),
+          updatedAt: Date.now()
+        }
+      : item
+  )
+  await saveManagedAgents(orca, updated)
+  return {
+    ok: true,
+    action: 'send_agent',
+    agentId: target.terminalId,
+    terminalId: target.terminalId,
+    kind: 'terminal',
+    accepted: Boolean(res?.accepted),
+    detail: '指令已写入终端智能体并回车执行'
+  }
+}
+
 export async function buildTeamBriefText(orca: OrcaWorkerApi): Promise<string> {
   let projects: Array<{ id: string; name: string; path: string }> = []
   let workspaces: Array<{ id: string; name: string; project: string | null; branch: string | null }> =
@@ -194,25 +618,47 @@ export async function buildTeamBriefText(orca: OrcaWorkerApi): Promise<string> {
     }
   }
 
-  return buildGodBriefMessage({ projects, workspaces })
+  const team = await readTeamState(orca)
+  const agents = team.agents
+    .filter((a) => a.state !== 'closed')
+    .map((a) => ({
+      agentId: a.terminalId,
+      kind: resolveAgentKind(a),
+      agent: a.agent,
+      projectName: a.projectName,
+      workspaceName: a.workspaceName,
+      title: a.title ?? null,
+      state: a.state,
+      subscribed: a.subscribed,
+      adopted: Boolean(a.adopted)
+    }))
+
+  return buildGodBriefMessage({ projects, workspaces, agents })
 }
 
 export async function executeGodCommand(
   orca: OrcaWorkerApi,
   cmd: GodCommand,
-  sessionKey: string
+  sessionKey: string,
+  cli?: OrcaCliAdapter
 ): Promise<Record<string, unknown>> {
   const settings = await orca.settings.get()
   if (settings.godMode === 'off') throw new Error('军团已关闭')
   const serverUrl = currentServer(settings)
   const owned = (item: ManagedAgentRecord) =>
     item.serverUrl === serverUrl && item.sessionKey === sessionKey
+
+  let matchedRecord: ManagedAgentRecord | undefined
   if ('terminalId' in cmd) {
     const managed = await readManagedAgents(orca)
-    if (!managed.some(item => owned(item) && item.terminalId === cmd.terminalId && item.state !== 'closed')) {
-      throw new Error('只能操作本会话创建且尚未关闭的智能体')
+    matchedRecord = managed.find(
+      (item) => owned(item) && item.state !== 'closed' && matchesAgentTarget(item, cmd.terminalId)
+    )
+    if (!matchedRecord) {
+      throw new Error('只能操作本会话创建或已授权接管且尚未关闭的智能体')
     }
   }
+
   switch (cmd.action) {
     case 'list_projects': {
       const projects = orca.host.has('project.list')
@@ -243,8 +689,9 @@ export async function executeGodCommand(
     }
 
     case 'list_agents': {
-      const managed = (await readManagedAgents(orca)).filter(item =>
-        owned(item) && (!cmd.workspaceId || item.workspaceId === cmd.workspaceId))
+      const managed = (await readManagedAgents(orca)).filter(
+        (item) => owned(item) && (!cmd.workspaceId || item.workspaceId === cmd.workspaceId)
+      )
       const live = orca.host.has('agents.list')
         ? ((await orca.host.call('agents.list', cmd.workspaceId ? { workspaceId: cmd.workspaceId } : {}))
             ?.agents ?? [])
@@ -254,15 +701,43 @@ export async function executeGodCommand(
           .filter((a): a is typeof a & { terminalId: string } => typeof a.terminalId === 'string')
           .map((a) => [a.terminalId, a])
       )
+
+      const hasChatAgents = managed.some((rec) => resolveAgentKind(rec) === 'chat' && rec.state !== 'closed')
+      const liveCliBySession = new Map<string, { state: string; title: string | null; agent: string }>()
+      if (hasChatAgents && cli) {
+        try {
+          const cliList = await cli.listAgents()
+          for (const item of cliList) {
+            liveCliBySession.set(stripOrcaSessionPrefix(item.orcaSessionId), {
+              state: item.state,
+              title: item.title,
+              agent: item.agent
+            })
+          }
+        } catch {
+          // Best-effort live state refresh.
+        }
+      }
+
       const merged = managed.map((rec) => {
-        const liveItem = liveByTerm.get(rec.terminalId)
+        const kind = resolveAgentKind(rec)
+        const liveTerm = kind === 'terminal' ? liveByTerm.get(rec.terminalId) : undefined
+        const liveChat =
+          kind === 'chat' && rec.orcaSessionId
+            ? liveCliBySession.get(stripOrcaSessionPrefix(rec.orcaSessionId))
+            : undefined
         return {
+          agentId: rec.terminalId,
           terminalId: rec.terminalId,
-          agent: liveItem?.agent || rec.agent,
+          kind,
+          adopted: Boolean(rec.adopted),
+          orcaSessionId: rec.orcaSessionId ?? null,
+          title: liveChat?.title ?? rec.title ?? null,
+          agent: liveTerm?.agent || liveChat?.agent || rec.agent,
           projectName: rec.projectName,
           workspaceName: rec.workspaceName,
           workspaceId: rec.workspaceId,
-          state: rec.state === 'closed' ? 'closed' : liveItem?.state || rec.state,
+          state: rec.state === 'closed' ? 'closed' : liveTerm?.state || liveChat?.state || rec.state,
           subscribed: rec.subscribed,
           watchStates: rec.watchStates,
           promptPreview: rec.promptPreview
@@ -288,10 +763,13 @@ export async function executeGodCommand(
       if (cmd.workspaceId && (!requested || cmd.newWorktree)) {
         throw new Error('工作区不存在或与 newWorktree 冲突，请重新选择工作区')
       }
-      const candidates = projects.filter((p) => !p.hidden &&
-        (!cmd.projectId || p.id === cmd.projectId) &&
-        (!cmd.projectName || p.name.toLowerCase() === cmd.projectName.toLowerCase()) &&
-        (explicitProject || p.id === requested?.projectId))
+      const candidates = projects.filter(
+        (p) =>
+          !p.hidden &&
+          (!cmd.projectId || p.id === cmd.projectId) &&
+          (!cmd.projectName || p.name.toLowerCase() === cmd.projectName.toLowerCase()) &&
+          (explicitProject || p.id === requested?.projectId)
+      )
       const project = candidates.length === 1 ? candidates[0] : null
       if (explicitProject && !project) {
         throw new Error('项目不存在、重名或标识不一致，请用 list_projects 确认 projectId')
@@ -323,8 +801,9 @@ export async function executeGodCommand(
         workspaceName = cmd.name || project.name
         terminalId = created.terminalId ?? null
       } else {
-        const matches = requested ? [requested] :
-          workspaces.filter((ws) => project && ws.projectId === project.id)
+        const matches = requested
+          ? [requested]
+          : workspaces.filter((ws) => project && ws.projectId === project.id)
         if (matches.length !== 1) {
           throw new Error('未找到唯一的目标工作区，请指定 workspaceId 或使用 newWorktree')
         }
@@ -348,6 +827,8 @@ export async function executeGodCommand(
       const now = Date.now()
       const record: ManagedAgentRecord = {
         terminalId,
+        kind: 'terminal',
+        adopted: false,
         workspaceId,
         projectId: project?.id ?? null,
         projectName: project?.name ?? cmd.projectName ?? null,
@@ -361,7 +842,8 @@ export async function executeGodCommand(
         sessionKey,
         createdAt: now,
         updatedAt: now,
-        lastReportedStateAt: null
+        lastReportedStateAt: null,
+        lastReportedDigest: null
       }
 
       const existing = await readManagedAgents(orca)
@@ -373,7 +855,9 @@ export async function executeGodCommand(
       return {
         ok: true,
         action: 'spawn_agent',
+        agentId: terminalId,
         terminalId,
+        kind: 'terminal',
         workspaceId,
         projectName: record.projectName,
         workspaceName: record.workspaceName,
@@ -387,22 +871,33 @@ export async function executeGodCommand(
     }
 
     case 'close_agent': {
-      await orca.host.call('terminal.close', { terminalId: cmd.terminalId })
+      const rec = matchedRecord!
+      if (rec.adopted || resolveAgentKind(rec) === 'chat') {
+        throw new Error('该智能体为用户授权接管的会话，不可远程关闭；请由用户在军团面板取消接管')
+      }
+      await orca.host.call('terminal.close', { terminalId: rec.terminalId })
       const existing = await readManagedAgents(orca)
       const updated = existing.map((item) =>
-        item.terminalId === cmd.terminalId
+        item.terminalId === rec.terminalId && owned(item)
           ? { ...item, state: 'closed' as const, subscribed: false, updatedAt: Date.now() }
           : item
       )
       await saveManagedAgents(orca, updated)
-      return { ok: true, action: 'close_agent', terminalId: cmd.terminalId, closed: true }
+      return {
+        ok: true,
+        action: 'close_agent',
+        agentId: rec.terminalId,
+        terminalId: rec.terminalId,
+        closed: true
+      }
     }
 
     case 'subscribe_agent': {
+      const rec = matchedRecord!
       const watchStates: AgentWatchState[] = cmd.watchStates ?? [...DEFAULT_WATCH_STATES]
       const existing = await readManagedAgents(orca)
       const next = existing.map((item) =>
-        item.terminalId === cmd.terminalId
+        item.terminalId === rec.terminalId && owned(item)
           ? { ...item, subscribed: true, watchStates, updatedAt: Date.now() }
           : item
       )
@@ -410,16 +905,19 @@ export async function executeGodCommand(
       return {
         ok: true,
         action: 'subscribe_agent',
-        terminalId: cmd.terminalId,
+        agentId: rec.terminalId,
+        terminalId: rec.terminalId,
+        kind: resolveAgentKind(rec),
         subscribed: true,
         watchStates
       }
     }
 
     case 'unsubscribe_agent': {
+      const rec = matchedRecord!
       const existing = await readManagedAgents(orca)
       const updated = existing.map((item) =>
-        item.terminalId === cmd.terminalId
+        item.terminalId === rec.terminalId && owned(item)
           ? { ...item, subscribed: false, updatedAt: Date.now() }
           : item
       )
@@ -427,25 +925,64 @@ export async function executeGodCommand(
       return {
         ok: true,
         action: 'unsubscribe_agent',
-        terminalId: cmd.terminalId,
+        agentId: rec.terminalId,
+        terminalId: rec.terminalId,
+        kind: resolveAgentKind(rec),
         subscribed: false
       }
     }
 
     case 'read_agent': {
-      const existing = await readManagedAgents(orca)
-      const rec = existing.find((item) => item.terminalId === cmd.terminalId)
-      const tail = await readTerminalOutputById(orca, cmd.terminalId, cmd.maxLines ?? 60)
+      const rec = matchedRecord!
+      const kind = resolveAgentKind(rec)
+      if (kind === 'chat') {
+        if (!cli) {
+          throw new Error('当前环境缺少 Orca CLI，无法读取聊天智能体对话')
+        }
+        const sessionId = rec.orcaSessionId || rec.terminalId
+        const limit = Math.min(50, Math.max(4, cmd.maxLines ?? 16))
+        const readRes = await cli.readAgent(sessionId, limit)
+        const formatted = formatTranscriptEntries(readRes)
+        return {
+          ok: true,
+          action: 'read_agent',
+          agentId: rec.terminalId,
+          terminalId: rec.terminalId,
+          kind: 'chat',
+          state: readRes.state ?? rec.state,
+          subscribed: rec.subscribed,
+          entryCount: formatted.entryCount,
+          truncated: readRes.limited,
+          output: formatted.output
+        }
+      }
+      const tail = await readTerminalOutputById(orca, rec.terminalId, cmd.maxLines ?? 60)
       return {
         ok: true,
         action: 'read_agent',
-        terminalId: cmd.terminalId,
-        state: rec?.state ?? 'unknown',
-        subscribed: rec?.subscribed ?? false,
+        agentId: rec.terminalId,
+        terminalId: rec.terminalId,
+        kind: 'terminal',
+        state: rec.state,
+        subscribed: rec.subscribed,
         lineCount: tail.lineCount,
         truncated: tail.truncated,
         output: tail.output
       }
+    }
+
+    case 'send_agent': {
+      const rec = matchedRecord!
+      if (!cli && resolveAgentKind(rec) === 'chat') {
+        throw new Error('当前环境缺少 Orca CLI，无法向聊天智能体追加任务')
+      }
+      return await sendFollowUpToManagedAgent(
+        orca,
+        cli!,
+        rec,
+        cmd.prompt,
+        Boolean(cmd.now)
+      )
     }
   }
 }
