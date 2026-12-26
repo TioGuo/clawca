@@ -2179,6 +2179,7 @@
       }
 
       function renderMessages(forceScroll = false) {
+        resetStreamView()
         const shouldScroll = forceScroll || isNearBottom()
         const cfg = state.snapshot.config
         const { messages: allMsgs, history } = historyView(state.snapshot)
@@ -2227,7 +2228,7 @@
           frag.appendChild(wrap)
         }
 
-        if (msgs.length === 0 && !state.sending && !state.externalStreamingText) {
+        if (msgs.length === 0) {
           const empty = document.createElement('div')
           empty.innerHTML = query
             ? `
@@ -2242,9 +2243,8 @@
                 <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
               </div>
             `
-          frag.appendChild(empty)
-          els.messages.replaceChildren(frag)
-          return
+          streamPlaceholder = empty.firstElementChild
+          frag.appendChild(streamPlaceholder)
         }
 
         for (const msg of msgs) {
@@ -2327,35 +2327,60 @@
           frag.appendChild(row)
         }
 
-        const liveText = state.sending ? state.streamingText : state.externalStreamingText
-        if (state.sending || state.externalStreamingText) {
-          const row = document.createElement('div')
-          row.className = 'msg-row assistant'
+        els.messages.replaceChildren(frag)
+        renderStreamBubble()
+        if (shouldScroll) scrollToBottom()
+      }
+
+      // Deltas contain cumulative text. Keep the newest one per frame and leave history untouched.
+      let streamFrame = null
+      let streamRow = null
+      let streamBody = null
+      let streamPlaceholder = null
+
+      function resetStreamView() {
+        if (streamFrame !== null) cancelAnimationFrame(streamFrame)
+        streamFrame = streamRow = streamBody = streamPlaceholder = null
+      }
+
+      function renderStreamBubble() {
+        const text = state.sending ? state.streamingText : state.externalStreamingText
+        const active = state.sending || Boolean(text)
+        streamPlaceholder?.classList.toggle('hidden', active)
+        if (!active) {
+          streamRow?.remove()
+          streamRow = streamBody = null
+          return
+        }
+        if (!streamRow) {
+          streamRow = document.createElement('div')
+          streamRow.className = 'msg-row assistant'
           const bubble = document.createElement('div')
           bubble.className = 'msg-bubble'
-          bubble.innerHTML = `
-            <div class="msg-head">
-              <span class="msg-author">OpenClaw</span>
-            </div>
-          `
-          const body = document.createElement('div')
-          if (liveText) {
-            body.className = 'md'
-            body.innerHTML = renderMarkdown(liveText)
-          } else {
-            body.className = 'typing-dots'
-            body.textContent = '正在思考并等待云端 OpenClaw 回复...'
-          }
-          bubble.appendChild(body)
-          row.appendChild(bubble)
-          frag.appendChild(row)
+          bubble.innerHTML = '<div class="msg-head"><span class="msg-author">OpenClaw</span></div>'
+          streamBody = document.createElement('div')
+          bubble.appendChild(streamBody)
+          streamRow.appendChild(bubble)
+          els.messages.appendChild(streamRow)
         }
+        if (text) {
+          streamBody.className = 'md'
+          streamBody.innerHTML = renderMarkdown(text)
+        } else {
+          streamBody.className = 'typing-dots'
+          streamBody.textContent = '正在思考并等待云端 OpenClaw 回复...'
+        }
+      }
 
-        els.messages.innerHTML = ''
-        els.messages.appendChild(frag)
-        if (shouldScroll) {
-          scrollToBottom()
-        }
+      function scheduleStreamRender() {
+        if (streamFrame !== null) return
+        streamFrame = requestAnimationFrame(() => {
+          streamFrame = null
+          if (!state.snapshot.config.serverUrl) return
+          const follow = isNearBottom()
+          renderStreamBubble()
+          if (follow) scrollToBottom()
+        })
       }
 
       function renderSettings() {
@@ -3797,13 +3822,12 @@
         if (external && !state.sending) {
           state.externalStreamingText = text || ''
           renderStatus()
-          renderMessages(false)
+        } else if (!external && state.sending) {
+          state.streamingText = text || ''
+        } else {
           return
         }
-        if (state.sending) {
-          state.streamingText = text || ''
-          renderMessages(false)
-        }
+        scheduleStreamRender()
       })
 
       void loadInitialState()
