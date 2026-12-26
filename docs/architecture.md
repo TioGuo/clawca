@@ -7,9 +7,9 @@
 
 ---
 
-## 0. 已落地实现（`v0.8.1`）
+## 0. 已落地实现（`v0.9.0`）
 
-`v0.8.1` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
+`v0.9.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
 - **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
@@ -121,3 +121,11 @@ flowchart LR
 `clawca.editSession` 沿用当前智能体的命名空间，为新会话生成独立键。新建、改名和置顶均无需发送聊天消息。同步网关列表时按键合并本地标签，优先保留置顶项，列表最多 50 项。HTTP 使用本地会话历史构造请求。
 
 从 v0.8.1 起，面板通过 `clawca.draft` 将文字按服务器和会话键写入 Orca 加密存储。附件与重试记录只暂存在面板内存里。重试由用户主动触发。HTTP 上下文排除失败消息，军团反馈失败会单独显示，防止误重发已成功的用户消息。
+
+## v0.9.0 的本机智能体接管、追加任务与聊天回传
+
+`src/orca-cli.ts` 通过 `ORCA_CLI_COMMAND`（默认 `orca`）调用本机 `orca agent list/read/send --json --environment local`，与宿主 API `agents.list` / `terminal.sendText` 协同支持两类托管智能体（`terminal` 与 `chat`）：
+
+- **逐个授权接管**：仅面板侧 `clawca.discoverAgents` 可扫描本机智能体，OpenClaw 侧 `list_agents` 严禁返回未授权会话；用户逐个点击「授权接管」后记入当前 `(serverUrl, sessionKey)` 归属并标记 `adopted: true`。远程 `close_agent` 拒绝关闭接管会话，用户可随时「取消接管」而不影响原会话。
+- **追加任务（`send_agent`）**：聊天智能体经 `orca agent send` 排队发送（支持 `now: true` 即 `--now` 插队引导），终端智能体经 `terminal.sendText` 发送并回车。
+- **订阅回传与去重**：聊天智能体同时支持 `agent.status.changed`（按 `paneKey` / `sessionId` 匹配）与按需轻量轮询（仅存在已订阅聊天智能体且未紧急停止时启动），以时间戳与回复摘要双重去重后回传给 OpenClaw。

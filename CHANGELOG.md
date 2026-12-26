@@ -11,6 +11,21 @@
 
 ---
 
+## [0.9.0] - 2026-12-26
+
+### 军团接管与追加任务
+- **逐个授权接管本机 Orca 智能体**（[`src/orca-cli.ts`](./src/orca-cli.ts)、[`src/team-runtime.ts`](./src/team-runtime.ts)、[`src/panel.html`](./src/panel.html)）：
+  - 在「军团」面板新增「接管本机 Orca 智能体」区域，点击「扫描本机」列出当前本机的聊天智能体与终端智能体，由用户逐个点击「授权接管」后才纳入当前会话军团；未授权的本机会话默认不向 OpenClaw 公开。
+  - 已接管的智能体保持默认静默，随时可点击「取消接管」移出军团而不关闭原会话，且禁止 OpenClaw 远程关闭接管会话。
+- **支持向智能体追加任务（`send_agent`）**（[`src/god-protocol.ts`](./src/god-protocol.ts)、[`src/team-runtime.ts`](./src/team-runtime.ts)、[`src/worker.ts`](./src/worker.ts)）：
+  - 新增 `send_agent` 指挥指令与面板「追加任务」内联输入框：向聊天智能体发送任务默认排队，支持勾选/传参 `now: true`（`--now`）立即插队引导；向终端智能体则通过 `terminal.sendText` 直接输入并回车执行。
+  - `read_agent`、`subscribe_agent`、`unsubscribe_agent` 同时支持 `agentId`（含 `orca_session_id:...`）与 `terminalId`，聊天智能体直接读取结构化对话记录。
+- **聊天智能体订阅实时回传与去重**：
+  - 订阅聊天智能体后，Worker 结合 `agent.status.changed` 事件与按需轻量轮询监听新回复，按时间戳与内容摘要去重后自动推送给 OpenClaw；无已订阅聊天智能体或开启「紧急停止」时自动停止轮询。
+- **零新增权限**：复用现有权限集，新增 2 组全链路回归测试（共 14/14 通过）。
+
+---
+
 ## [0.8.1] - 2026-12-20
 
 ### 聊天与稳定性
