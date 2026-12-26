@@ -2148,10 +2148,41 @@
         return actions
       }
 
+      // A fresh cloud sync or conversation switch invalidates older pages and in-flight reads.
+      let olderPages
+      function historyView(snapshot) {
+        const { config, history, messages } = snapshot
+        const key = JSON.stringify([config.serverUrl, config.sessionKey, config.protocol, history?.revision])
+        if (!olderPages || key !== olderPages.key) {
+          olderPages = { key, messages: [], history: null }
+        }
+        const current = Array.isArray(messages) ? messages : []
+        return {
+          pages: olderPages,
+          messages: olderPages.messages.length ? olderPages.messages.concat(current) : current,
+          history: olderPages.history || history
+        }
+      }
+
+      function prependHistory(snapshot, requestedPages, page) {
+        const view = historyView(snapshot)
+        if (view.pages !== requestedPages) return false
+        const seen = new Set(view.messages.map(message => message.id))
+        const older = page.messages.filter(message => {
+          if (seen.has(message.id)) return false
+          seen.add(message.id)
+          return true
+        })
+        requestedPages.messages = older.concat(requestedPages.messages)
+        requestedPages.history = page.history
+        return true
+      }
+
       function renderMessages(forceScroll = false) {
         const shouldScroll = forceScroll || isNearBottom()
         const cfg = state.snapshot.config
-        const allMsgs = Array.isArray(state.snapshot.messages) ? state.snapshot.messages : []
+        const { messages: allMsgs, history } = historyView(state.snapshot)
+        const canLoadMore = history?.hasMore && cfg.protocol !== 'openai-http'
         const query = state.searchOpen ? state.searchQuery.trim().toLowerCase() : ''
         const msgs = query
           ? allMsgs.filter((m) => (m.content || '').toLowerCase().includes(query))
@@ -2182,26 +2213,8 @@
         els.btnSend.classList.toggle('hidden', state.sending)
         els.btnStop.classList.toggle('hidden', !state.sending)
 
-        if (msgs.length === 0 && !state.sending && !state.externalStreamingText) {
-          els.messages.innerHTML = query
-            ? `
-              <div class="empty">
-                <div class="empty-title">未找到匹配消息</div>
-                <div class="empty-desc">没有包含「${escapeHtml(state.searchQuery.trim())}」的历史记录${state.snapshot.history?.hasMore ? '，可点上方加载更早记录后再搜' : ''}。</div>
-              </div>
-            `
-            : `
-              <div class="empty">
-                <div class="empty-title">开始和 OpenClaw 对话</div>
-                <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
-              </div>
-            `
-          return
-        }
-
         const frag = document.createDocumentFragment()
-
-        if (state.snapshot.history && state.snapshot.history.hasMore && cfg.protocol !== 'openai-http') {
+        if (canLoadMore) {
           const wrap = document.createElement('div')
           wrap.className = 'load-more-wrap'
           const moreBtn = document.createElement('button')
@@ -2212,6 +2225,26 @@
           moreBtn.addEventListener('click', () => void loadMoreHistory())
           wrap.appendChild(moreBtn)
           frag.appendChild(wrap)
+        }
+
+        if (msgs.length === 0 && !state.sending && !state.externalStreamingText) {
+          const empty = document.createElement('div')
+          empty.innerHTML = query
+            ? `
+              <div class="empty">
+                <div class="empty-title">未找到匹配消息</div>
+                <div class="empty-desc">没有包含「${escapeHtml(state.searchQuery.trim())}」的历史记录${canLoadMore ? '，可点上方加载更早记录后再搜' : ''}。</div>
+              </div>
+            `
+            : `
+              <div class="empty">
+                <div class="empty-title">开始和 OpenClaw 对话</div>
+                <div class="empty-desc">${escapeHtml(cfg.serverUrl)}</div>
+              </div>
+            `
+          frag.appendChild(empty)
+          els.messages.replaceChildren(frag)
+          return
         }
 
         for (const msg of msgs) {
@@ -3051,23 +3084,27 @@
       }
 
       async function loadMoreHistory() {
-        if (state.loadingMore || state.syncing || !state.snapshot.history?.hasMore) return
+        const { pages, history } = historyView(state.snapshot)
+        if (state.loadingMore || state.syncing || !history?.hasMore || !history.nextOffset) return
+        const { serverUrl, sessionKey } = state.snapshot.config
         const prevHeight = els.messages.scrollHeight
+        const prevTop = els.messages.scrollTop
         state.loadingMore = true
         renderMessages(false)
         try {
-          const snapshot = await orca.plugin.request('clawca.loadMoreHistory', undefined, {
-            timeoutMs: 30_000
-          })
-          state.snapshot = snapshot
+          const page = await orca.plugin.request('clawca.loadMoreHistory', {
+            serverUrl, sessionKey, offset: history.nextOffset
+          }, { timeoutMs: 30_000 })
+          prependHistory(state.snapshot, pages, page)
         } catch (err) {
-          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+          if (pages === olderPages) {
+            state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+          }
         } finally {
           state.loadingMore = false
           renderAll(false)
-          const addedHeight = els.messages.scrollHeight - prevHeight
-          if (addedHeight > 0) {
-            els.messages.scrollTop += addedHeight
+          if (pages === olderPages) {
+            els.messages.scrollTop = prevTop + Math.max(0, els.messages.scrollHeight - prevHeight)
           }
         }
       }
@@ -3712,6 +3749,7 @@
       els.btnClearChat.addEventListener('click', async () => {
         const snapshot = await orca.plugin.request('clawca.clearChat')
         failedTurns.delete(composerKey)
+        olderPages = undefined
         state.sentThumbnails.clear()
         state.snapshot = snapshot
         renderAll(false)

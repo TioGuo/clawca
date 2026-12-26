@@ -634,7 +634,12 @@ test('reads terminal tail with ANSI stripped and paginates older cloud history',
   assert.equal(synced.history.hasMore, true)
   assert.equal(synced.history.nextOffset, 2)
 
-  const loadedMore = await worker.request('clawca.loadMoreHistory')
+  const page = await worker.request('clawca.loadMoreHistory', {
+    serverUrl: synced.config.serverUrl, sessionKey: synced.config.sessionKey, offset: synced.history.nextOffset!
+  })
+  const { historyView, prependHistory } = await loadPanelHistory()
+  prependHistory(synced, historyView(synced).pages, page)
+  const loadedMore = historyView(synced)
   assert.deepEqual(historyOffsets, [0, 2])
   assert.equal(loadedMore.messages.length, 4)
   assert.equal(loadedMore.messages[0]?.content, '更早的问题')
@@ -645,8 +650,9 @@ test('reads terminal tail with ANSI stripped and paginates older cloud history',
     text: '帮我看下报错',
     includeTerminalOutput: true
   })
-  assert.equal(sent.messages[4]?.terminalOutput?.title, 'npm test')
-  assert.equal(sent.messages[4]?.terminalOutput?.lineCount, 2)
+  const visible = historyView(sent)
+  assert.equal(visible.messages[4]?.terminalOutput?.title, 'npm test')
+  assert.equal(visible.messages[4]?.terminalOutput?.lineCount, 2)
   assert.ok(sentMessages[0]?.includes('[Orca 终端最近输出：npm test（最后 2 行）]'))
   assert.ok(sentMessages[0]?.includes('Error: TS1005'))
   assert.ok(!sentMessages[0]?.includes('\u001b['))
@@ -2287,5 +2293,62 @@ test('HTTP timeout and cancellation cover slow success and error response bodies
       }, [], 'hello'), cancel ? /请求已取消/ : /HTTP 请求超时/)
       assert.equal(aborted, true)
     }
+  }
+})
+
+async function loadPanelHistory() {
+  const { readFileSync } = await import('node:fs')
+  const { compileFunction } = await import('node:vm')
+  const source = readFileSync('src/panel.html', 'utf8').match(/let olderPages[\s\S]*?(?=      function renderMessages\()/)
+  assert.ok(source)
+  return compileFunction(source[0] + '\nreturn { historyView, prependHistory }')() as {
+    historyView(snapshot: import('./protocol').ClawcaSnapshot): {
+      pages: object; messages: import('./protocol').ChatMessage[]; history: import('./protocol').HistoryMeta
+    }
+    prependHistory(snapshot: import('./protocol').ClawcaSnapshot, pages: object,
+      page: Pick<import('./protocol').ClawcaSnapshot, 'messages' | 'history'>): boolean
+  }
+}
+
+test('pagination returns all 600 messages in order instead of skipping pages at 500', async () => {
+  const rows = Array.from({ length: 600 }, (_, i) => ({
+    id: 'row-' + i, role: 'assistant', content: 'reply '.repeat(120) + i, timestamp: i
+  }))
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    const { offset = 0, limit = 60 } = frame.params as { offset?: number; limit?: number }
+    const end = rows.length - offset
+    const payload = frame.method === 'chat.history'
+      ? { messages: rows.slice(Math.max(0, end - limit), end), hasMore: end > limit,
+          nextOffset: offset + limit, totalMessages: rows.length }
+      : { protocol: 3, sessions: [] }
+    emit({ type: 'res', id: frame.id, ok: true, payload })
+  })
+  const host = mockHost({ settings: { serverUrl: 'wss://pages.test', protocol: 'gateway-ws' } })
+  const worker = await mountWorker({ default: createWorkerActivator({ WebSocketImpl }), deactivate }, { host })
+  try {
+    const { historyView, prependHistory } = await loadPanelHistory()
+    const synced = await worker.request('clawca.syncHistory')
+    const { serverUrl, sessionKey } = synced.config
+    let snapshot = historyView(synced)
+    for (let i = 0; i < 9; i++) {
+      const offset = snapshot.history.nextOffset!
+      const page = await worker.request('clawca.loadMoreHistory', { serverUrl, sessionKey, offset })
+      assert.equal(page.messages.length, 60)
+      assert.ok(prependHistory(synced, snapshot.pages, page))
+      snapshot = historyView(await worker.request('clawca.state'))
+    }
+    assert.equal(snapshot.messages.length, 600)
+    assert.deepEqual(snapshot.messages.map(m => m.id), rows.map(m => m.id))
+    assert.equal(snapshot.history.hasMore, false)
+    const cached = await worker.request('clawca.state')
+    assert.equal(cached.messages.length, 60)
+    assert.equal(cached.history.nextOffset, 60)
+    const refreshed = await worker.request('clawca.syncHistory')
+    assert.equal(prependHistory(refreshed, snapshot.pages, cached), false)
+    assert.equal(historyView(refreshed).messages.length, 60)
+    await assert.rejects(worker.request('clawca.loadMoreHistory', { serverUrl, sessionKey: 'other', offset: 60 }))
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
   }
 })

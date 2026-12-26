@@ -376,6 +376,7 @@ async function readHistoryMeta(orca: OrcaWorkerApi, scope: ChatScope): Promise<H
   const stored = await orca.storage.get(scopedKey(HISTORY_META_KEY, scope))
   if (!isHistoryMeta(stored)) return DEFAULT_HISTORY_META
   return {
+    ...(typeof stored.revision === 'string' ? { revision: stored.revision } : {}),
     hasMore: stored.hasMore,
     nextOffset: typeof stored.nextOffset === 'number' ? stored.nextOffset : null,
     totalMessages: typeof stored.totalMessages === 'number' ? stored.totalMessages : null
@@ -1074,7 +1075,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         await persistIssuedDeviceAuth(orca, view.serverUrl, history.issuedDeviceToken, history.issuedScopes)
         const messages = await saveMessages(orca, scope, history.messages)
         await saveHistoryMeta(orca, scope, {
-          hasMore: history.hasMore,
+          revision: makeMessageId('sync'),
+          hasMore: history.hasMore && history.nextOffset !== null && history.nextOffset > 0,
           nextOffset: history.nextOffset,
           totalMessages: history.totalMessages
         })
@@ -1357,26 +1359,26 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return await syncCloudSessionsAndHistory(signal)
     })
 
-    orca.panels.handle('clawca.loadMoreHistory', async (_input, { signal }) => {
+    // Older pages belong to the requesting panel. Never advance the persisted cursor
+    // beyond the messages that still fit in the recent-message cache.
+    orca.panels.handle('clawca.loadMoreHistory', async (input, { signal }) => {
       const { view, options } = await buildClientOptions(signal, 25_000)
-      const meta = await readHistoryMeta(orca, view)
-      if (!view.serverUrl || view.protocol === 'openai-http' || !meta.hasMore || meta.nextOffset === null) {
-        return await buildSnapshot()
+      if (!view.serverUrl || view.protocol === 'openai-http' || view.serverUrl !== input.serverUrl ||
+          view.sessionKey !== input.sessionKey || !Number.isSafeInteger(input.offset) || input.offset <= 0) {
+        throw new Error('会话或分页位置已变更，请重新同步历史')
       }
-      const existing = await readMessages(orca, view)
-      const page = await loadOpenClawHistory(options, view.sessionKey, HISTORY_PAGE_SIZE, meta.nextOffset)
+      const page = await loadOpenClawHistory(options, view.sessionKey, HISTORY_PAGE_SIZE, input.offset)
       await persistIssuedDeviceAuth(orca, view.serverUrl, page.issuedDeviceToken, page.issuedScopes)
-      const seenIds = new Set(existing.map((m) => m.id))
-      const older = page.messages.filter((m) => !seenIds.has(m.id))
-      await saveMessages(orca, view, [...older, ...existing])
-      await saveHistoryMeta(orca, view, {
-        hasMore: page.hasMore && page.nextOffset !== null && page.nextOffset > meta.nextOffset,
-        nextOffset: page.nextOffset,
-        totalMessages: page.totalMessages ?? meta.totalMessages
-      })
-      const snapshot = await buildSnapshot()
-      broadcastSnapshot(orca, snapshot)
-      return snapshot
+      const more = page.hasMore && page.nextOffset !== null &&
+        Number.isSafeInteger(page.nextOffset) && page.nextOffset > input.offset
+      return {
+        messages: page.messages,
+        history: {
+          hasMore: more,
+          nextOffset: more ? page.nextOffset : null,
+          totalMessages: page.totalMessages
+        }
+      }
     })
 
     const sendInternalTurnToOpenClaw = async (

@@ -182,6 +182,7 @@ export type ChatTerminalMeta = {
 }
 
 export type HistoryMeta = {
+  revision?: string
   hasMore: boolean
   nextOffset: number | null
   totalMessages: number | null
@@ -235,7 +236,10 @@ declare module 'orca' {
     }
     'clawca.selectSession': { input: { sessionKey: string }; output: ClawcaSnapshot }
     'clawca.syncHistory': { output: ClawcaSnapshot }
-    'clawca.loadMoreHistory': { output: ClawcaSnapshot }
+    'clawca.loadMoreHistory': {
+      input: { serverUrl: string; sessionKey: string; offset: number }
+      output: { messages: ChatMessage[]; history: HistoryMeta }
+    }
     'clawca.refreshWorkspace': { output: OrcaWorkspaceContext | null }
     'clawca.setGodMode': { input: { mode: GodMode }; output: ClawcaSnapshot }
     'clawca.approveAction': { input: { actionId: string }; output: ClawcaSnapshot }
