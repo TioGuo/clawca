@@ -21,6 +21,7 @@ export type GodCommand =
   | { action: 'subscribe_agent'; terminalId: string; watchStates?: AgentWatchState[] }
   | { action: 'unsubscribe_agent'; terminalId: string }
   | { action: 'read_agent'; terminalId: string; maxLines?: number }
+  | { action: 'send_agent'; terminalId: string; prompt: string; now?: boolean }
 
 export const DEFAULT_WATCH_STATES: AgentWatchState[] = ['done', 'blocked', 'waiting']
 
@@ -34,6 +35,14 @@ function normalizeWatchStates(raw: unknown): AgentWatchState[] | undefined {
 
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function asTargetAgentId(rec: Record<string, unknown>): string | undefined {
+  return (
+    asNonEmptyString(rec.agentId) ??
+    asNonEmptyString(rec.terminalId) ??
+    asNonEmptyString(rec.orcaSessionId)
+  )
 }
 
 function coerceCommand(raw: unknown): GodCommand | null {
@@ -81,13 +90,13 @@ function coerceCommand(raw: unknown): GodCommand | null {
     }
 
     case 'close_agent': {
-      const terminalId = asNonEmptyString(rec.terminalId)
+      const terminalId = asTargetAgentId(rec)
       if (!terminalId) return null
       return { action: 'close_agent', terminalId }
     }
 
     case 'subscribe_agent': {
-      const terminalId = asNonEmptyString(rec.terminalId)
+      const terminalId = asTargetAgentId(rec)
       if (!terminalId) return null
       const watchStates = normalizeWatchStates(rec.watchStates)
       return {
@@ -98,13 +107,13 @@ function coerceCommand(raw: unknown): GodCommand | null {
     }
 
     case 'unsubscribe_agent': {
-      const terminalId = asNonEmptyString(rec.terminalId)
+      const terminalId = asTargetAgentId(rec)
       if (!terminalId) return null
       return { action: 'unsubscribe_agent', terminalId }
     }
 
     case 'read_agent': {
-      const terminalId = asNonEmptyString(rec.terminalId)
+      const terminalId = asTargetAgentId(rec)
       if (!terminalId) return null
       const maxLines =
         typeof rec.maxLines === 'number' && Number.isFinite(rec.maxLines)
@@ -114,6 +123,21 @@ function coerceCommand(raw: unknown): GodCommand | null {
         action: 'read_agent',
         terminalId,
         ...(maxLines !== undefined ? { maxLines } : {})
+      }
+    }
+
+    case 'send_agent': {
+      const terminalId = asTargetAgentId(rec)
+      const prompt =
+        asNonEmptyString(rec.prompt) ??
+        asNonEmptyString(rec.message) ??
+        asNonEmptyString(rec.text)
+      if (!terminalId || !prompt) return null
+      return {
+        action: 'send_agent',
+        terminalId,
+        prompt,
+        ...(typeof rec.now === 'boolean' ? { now: rec.now } : {})
       }
     }
 
@@ -169,13 +193,28 @@ export function describeGodCommand(cmd: GodCommand): string {
     case 'unsubscribe_agent':
       return `取消订阅智能体 ${cmd.terminalId}`
     case 'read_agent':
-      return `读取智能体 ${cmd.terminalId} 的终端输出`
+      return `读取智能体 ${cmd.terminalId} 的最新输出`
+    case 'send_agent': {
+      const mode = cmd.now ? '（立即插队）' : ''
+      return `向智能体 ${cmd.terminalId} 追加任务${mode}：${cmd.prompt.slice(0, 48)}`
+    }
   }
 }
 
 export function buildGodBriefMessage(params: {
   projects: Array<{ id: string; name: string; path: string }>
   workspaces: Array<{ id: string; name: string; project: string | null; branch: string | null }>
+  agents?: Array<{
+    agentId: string
+    kind: 'terminal' | 'chat'
+    agent: string
+    projectName: string | null
+    workspaceName: string | null
+    title?: string | null
+    state: string
+    subscribed: boolean
+    adopted: boolean
+  }>
 }): string {
   const projectLines =
     params.projects.length > 0
@@ -192,25 +231,38 @@ export function buildGodBriefMessage(params: {
           )
       : ['  - （暂无工作区）']
 
+  const agentLines =
+    params.agents && params.agents.length > 0
+      ? params.agents.slice(0, 15).map((a) => {
+          const loc = [a.projectName, a.workspaceName].filter(Boolean).join('/')
+          const titlePart = a.title ? `「${a.title.slice(0, 32)}」` : ''
+          return `  - ${a.agent} [${a.kind}${a.adopted ? '/已接管' : ''}] ${loc}${titlePart} (${a.state}, ${a.subscribed ? '已订阅' : '静默'}) agentId: ${a.agentId}`
+        })
+      : ['  - （暂无已创建或已授权接管的智能体）']
+
   return [
     '[Clawca Agent Team 指挥协议已启用]',
-    '你现在是本机 Orca Agent Team 的总指挥（God）。当你需要在本机 Orca 创建/关闭/订阅/查看智能体时，在回复中输出一个或多个 ```clawca JSON 代码块即可执行：',
+    '你现在是本机 Orca Agent Team 的总指挥（God）。当你需要在本机 Orca 创建/接管后控制/追加任务/订阅/查看/关闭智能体时，在回复中输出一个或多个 ```clawca JSON 代码块即可执行：',
     '',
     '可用指令：',
     '1. 查项目与工作区：{"action":"list_projects"}',
-    '2. 查智能体状态：{"action":"list_agents"}',
-    '3. 在项目中创建智能体：{"action":"spawn_agent","projectName":"项目名","agent":"codex","prompt":"任务说明","newWorktree":false,"subscribe":false}',
+    '2. 查已授权/已创建的智能体状态：{"action":"list_agents"}',
+    '3. 在项目中创建终端智能体：{"action":"spawn_agent","projectName":"项目名","agent":"codex","prompt":"任务说明","newWorktree":false,"subscribe":false}',
     '   - 项目名必须精确匹配，存在多个工作区时请指定 workspaceId。newWorktree:true 会在该项目中新建独立分支与 Worktree。',
-    '   - 重要约定：默认 subscribe 为 false，智能体完成后不会自动回传消息给你；只有在你显式设 subscribe:true 或调用 subscribe_agent 后，Clawca 才会在该智能体 done/blocked/waiting 时把输出推给你。',
-    '4. 订阅某个智能体消息：{"action":"subscribe_agent","terminalId":"<terminalId>","watchStates":["done","blocked","waiting"]}',
-    '5. 取消订阅：{"action":"unsubscribe_agent","terminalId":"<terminalId>"}',
-    '6. 主动查看智能体输出：{"action":"read_agent","terminalId":"<terminalId>","maxLines":60}',
-    '7. 关闭智能体：{"action":"close_agent","terminalId":"<terminalId>"}',
+    '   - 重要约定：默认 subscribe 为 false，智能体完成后不会自动回传消息给你；只有在你显式设 subscribe:true 或调用 subscribe_agent 后，Clawca 才会在该智能体 done/blocked/waiting 时把回复/输出推给你。',
+    '4. 向智能体追加任务/发送消息：{"action":"send_agent","agentId":"<agentId>","prompt":"后续任务说明","now":false}',
+    '   - 同时支持终端智能体与用户主动授权接管的聊天智能体；聊天智能体忙碌时默认排队，设 now:true 可立即插队引导。',
+    '5. 订阅某个智能体消息：{"action":"subscribe_agent","agentId":"<agentId>","watchStates":["done","blocked","waiting"]}',
+    '6. 取消订阅：{"action":"unsubscribe_agent","agentId":"<agentId>"}',
+    '7. 主动查看智能体输出/对话：{"action":"read_agent","agentId":"<agentId>","maxLines":60}',
+    '8. 关闭自建终端智能体：{"action":"close_agent","agentId":"<agentId>"}（用户授权接管的会话不可远程关闭）',
     '',
     '当前本机 Orca 项目：',
     ...projectLines,
     '当前工作区：',
     ...wsLines,
+    '当前已授权/已托管的智能体（未授权的本机会话默认不公开）：',
+    ...agentLines,
     '',
     '收到请简短确认即可，无需立刻创建智能体。'
   ].join('\n')

@@ -6,8 +6,16 @@ export type GodMode = 'off' | 'approve' | 'auto'
 export type AgentWatchState = 'done' | 'blocked' | 'waiting'
 export type ManagedAgentState = 'working' | 'blocked' | 'waiting' | 'done' | 'closed'
 
+export type ManagedAgentKind = 'terminal' | 'chat'
+
 export type ManagedAgentRecord = {
+  /** Canonical agent identifier: terminalId for terminal agents, or `orca_session_id:<id>` for chat agents. */
   terminalId: string
+  kind?: ManagedAgentKind
+  adopted?: boolean
+  orcaSessionId?: string | null
+  paneKey?: string | null
+  title?: string | null
   workspaceId: string | null
   projectId: string | null
   projectName: string | null
@@ -22,6 +30,24 @@ export type ManagedAgentRecord = {
   createdAt: number
   updatedAt: number
   lastReportedStateAt?: number | null
+  lastReportedDigest?: string | null
+}
+
+export type DiscoverableAgent = {
+  agentId: string
+  kind: ManagedAgentKind
+  agent: string
+  state: Exclude<ManagedAgentState, 'closed'>
+  title: string | null
+  projectName: string | null
+  workspaceName: string | null
+  workspaceId: string | null
+  orcaSessionId: string | null
+  paneKey: string | null
+  terminalId: string | null
+  preview: string | null
+  updatedAt: number | null
+  alreadyManaged: boolean
 }
 
 export type PendingGodAction = {
@@ -177,6 +203,16 @@ declare module 'orca' {
       output: ClawcaSnapshot
     }
     'clawca.closeAgent': { input: { terminalId: string }; output: ClawcaSnapshot }
+    'clawca.discoverAgents': { output: { agents: DiscoverableAgent[]; error?: string } }
+    'clawca.adoptAgent': {
+      input: { agentId: string; subscribe?: boolean }
+      output: ClawcaSnapshot
+    }
+    'clawca.unadoptAgent': { input: { agentId: string }; output: ClawcaSnapshot }
+    'clawca.sendToAgent': {
+      input: { agentId: string; prompt: string; now?: boolean }
+      output: { ok: boolean; detail: string; snapshot: ClawcaSnapshot }
+    }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {
