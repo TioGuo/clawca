@@ -1338,3 +1338,304 @@ test('subscribed chat agents report new replies via polling and status events wi
 
   await worker.deactivate()
 })
+
+test('OpenClaw node role pairs with Ed25519 signature, handles headless invokes, and respects godMode & privacy', async () => {
+  const nodeSockets: MockSocketHandle[] = []
+  const invokeResults = new Map<string, Record<string, unknown>>()
+  const sentTerminals: Array<{ terminalId: string; text: string; enter?: boolean }> = []
+  const closedTerminals: string[] = []
+  const seenNodeAuths: Record<string, unknown>[] = []
+
+  const { WebSocketImpl } = createMockWebSocketClass(
+    (frame, emit) => {
+      if (frame.method === 'connect') {
+        const params = frame.params as {
+          client: { id: string; mode: string }
+          role: string
+          scopes: string[]
+          caps?: string[]
+          commands?: string[]
+          auth?: Record<string, string>
+          device: { id: string; publicKey: string; signature: string; signedAt: number; nonce: string }
+        }
+        if (params.role === 'node') {
+          assert.equal(params.client.id, 'node-host')
+          assert.equal(params.client.mode, 'node')
+          assert.deepEqual(params.scopes, [])
+          assert.ok(Array.isArray(params.caps) && params.caps.includes('orca'))
+          assert.ok(Array.isArray(params.commands) && params.commands.includes('orca.spawn_agent'))
+          assert.ok(params.commands.includes('orca.send_agent'))
+          seenNodeAuths.push(params.auth ?? {})
+
+          const sigToken =
+            params.auth?.bootstrapToken ?? params.auth?.deviceToken ?? params.auth?.token ?? ''
+          const expectedPayload = buildDeviceAuthPayload({
+            deviceId: params.device.id,
+            clientId: params.client.id,
+            clientMode: params.client.mode,
+            role: params.role,
+            scopes: params.scopes,
+            signedAtMs: params.device.signedAt,
+            token: sigToken,
+            nonce: params.device.nonce
+          })
+          assert.equal(
+            verifyEd25519(params.device.publicKey, expectedPayload, params.device.signature),
+            true
+          )
+
+          if (params.auth?.bootstrapToken === 'node-boot-1') {
+            emit({
+              type: 'res',
+              id: frame.id,
+              ok: true,
+              payload: { protocol: 4, auth: { deviceToken: 'node-dev-tok-1' } }
+            })
+            return
+          }
+          if (params.auth?.deviceToken === 'node-dev-tok-1') {
+            emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 4 } })
+            return
+          }
+          emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unauthorized' } })
+          return
+        }
+        emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+        return
+      }
+
+      if (frame.method === 'node.invoke.result') {
+        const p = frame.params as Record<string, unknown>
+        if (typeof p.id === 'string') {
+          invokeResults.set(p.id, p)
+        }
+        emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+      }
+    },
+    (handle) => {
+      nodeSockets.push(handle)
+    }
+  )
+
+  const orcaCli: OrcaCliAdapter = {
+    async listAgents() {
+      return [
+        {
+          orcaSessionId: 'chat-hidden',
+          kind: 'chat',
+          agent: 'antigravity',
+          state: 'done',
+          worktreeId: 'wt-1',
+          workspace: 'main',
+          repo: 'Secret',
+          hostId: 'local',
+          paneKey: 'pane-hidden',
+          terminalId: null,
+          title: '未授权对话',
+          lastAssistantMessage: '绝密',
+          updatedAt: 1000
+        }
+      ]
+    },
+    async readAgent() {
+      return {
+        orcaSessionId: 'chat-hidden',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: 'done',
+        entries: [],
+        limited: false
+      }
+    },
+    async sendChatAgent() {
+      return { accepted: true, queued: false }
+    }
+  }
+
+  const host = mockHost({
+    settings: {
+      godMode: 'approve'
+    },
+    results: {
+      'project.list': () => ({
+        projects: [{ id: 'proj-1', name: 'Clawca', kind: 'git', hostId: 'local', path: '/Clawca' }],
+        truncated: false
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'main',
+            project: 'Clawca',
+            projectId: 'proj-1',
+            path: '/Clawca',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      }),
+      'workspace.readContext': () => ({
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'Clawca',
+        terminals: []
+      }),
+      'agent.launch': () => ({ terminalId: 'term-node-1' }),
+      'terminal.sendText': (params: { terminalId: string; text: string; enter?: boolean }) => {
+        sentTerminals.push(params)
+        return { accepted: true }
+      },
+      'terminal.read': () => ({ lines: ['ALL TESTS PASS'], truncated: false }),
+      'terminal.close': (params: { terminalId: string }) => {
+        closedTerminals.push(params.terminalId)
+        return { closed: true }
+      }
+    }
+  })
+
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl, orcaCli }), deactivate },
+    { host }
+  )
+
+  const nodeSetupCode = Buffer.from(
+    JSON.stringify({
+      url: 'wss://node.openclaw.test',
+      bootstrapToken: 'node-boot-1',
+      expiresAtMs: Date.now() + 60_000
+    }),
+    'utf8'
+  ).toString('base64url')
+
+  const paired = await worker.request('clawca.pairNodeWithSetupCode', { setupCode: nodeSetupCode })
+  assert.equal(paired.node.enabled, true)
+  assert.equal(paired.node.status, 'connected')
+  assert.equal(paired.node.hasNodeDeviceToken, true)
+  assert.deepEqual(seenNodeAuths, [{ bootstrapToken: 'node-boot-1' }, { deviceToken: 'node-dev-tok-1' }])
+
+  const activeNodeSocket = nodeSockets[nodeSockets.length - 1]!
+  const waitInvoke = async (
+    id: string,
+    command: string,
+    params: Record<string, unknown> = {}
+  ): Promise<Record<string, unknown>> => {
+    activeNodeSocket.pushEvent('node.invoke.request', {
+      id,
+      nodeId: 'node-1',
+      command,
+      paramsJSON: JSON.stringify(params)
+    })
+    for (let i = 0; i < 40; i++) {
+      const res = invokeResults.get(id)
+      if (res) return res
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    throw new Error(`Timed out waiting for node.invoke.result ${id}`)
+  }
+
+  // 1. Read-only status & list_agents work in approve mode and never expose unadopted chats.
+  const statusRes = await waitInvoke('inv-status', 'orca.status')
+  assert.equal(statusRes.ok, true)
+  assert.equal(JSON.parse(String(statusRes.payloadJSON)).godMode, 'approve')
+
+  const agentsRes = await waitInvoke('inv-agents', 'orca.list_agents')
+  assert.equal(agentsRes.ok, true)
+  assert.deepEqual(JSON.parse(String(agentsRes.payloadJSON)).agents, [])
+
+  // 2. Mutating command in approve mode queues for local approval and returns APPROVAL_REQUIRED.
+  const blockedSpawn = await waitInvoke('inv-spawn-approve', 'orca.spawn_agent', {
+    projectName: 'Clawca',
+    agent: 'codex',
+    prompt: '检查构建'
+  })
+  assert.equal(blockedSpawn.ok, false)
+  assert.equal((blockedSpawn.error as { code: string }).code, 'APPROVAL_REQUIRED')
+  assert.equal((await worker.request('clawca.state')).team.pendingActions.length, 1)
+
+  // 3. Switch to full-auto God mode -> headless remote spawn, send, read, close all succeed!
+  await worker.request('clawca.setGodMode', { mode: 'auto' })
+  const spawnRes = await waitInvoke('inv-spawn-auto', 'orca.spawn_agent', {
+    projectName: 'Clawca',
+    agent: 'codex',
+    prompt: '跑测试'
+  })
+  assert.equal(spawnRes.ok, true)
+  assert.equal(JSON.parse(String(spawnRes.payloadJSON)).terminalId, 'term-node-1')
+
+  const sendRes = await waitInvoke('inv-send', 'orca.send_agent', {
+    agentId: 'term-node-1',
+    prompt: '再跑一次 lint'
+  })
+  assert.equal(sendRes.ok, true)
+  assert.deepEqual(sentTerminals, [
+    { terminalId: 'term-node-1', text: '再跑一次 lint', enter: true }
+  ])
+
+  const readRes = await waitInvoke('inv-read', 'orca.read_agent', { agentId: 'term-node-1' })
+  assert.equal(readRes.ok, true)
+  assert.ok(String(JSON.parse(String(readRes.payloadJSON)).output).includes('ALL TESTS PASS'))
+
+  const closeRes = await waitInvoke('inv-close', 'orca.close_agent', { agentId: 'term-node-1' })
+  assert.equal(closeRes.ok, true)
+  assert.deepEqual(closedTerminals, ['term-node-1'])
+
+  // 4. Unknown/disallowed commands like system.run are rejected.
+  const unknownRes = await waitInvoke('inv-unknown', 'system.run', { cmd: 'whoami' })
+  assert.equal(unknownRes.ok, false)
+  assert.equal((unknownRes.error as { code: string }).code, 'UNKNOWN_COMMAND')
+
+  const stateWithLog = await worker.request('clawca.state')
+  assert.ok(stateWithLog.node.recentInvokes.length >= 6)
+
+  // 5. Emergency stop disconnects Node immediately.
+  const stopped = await worker.request('clawca.setGodMode', { mode: 'off' })
+  assert.equal(stopped.node.status, 'disabled')
+
+  await worker.deactivate()
+})
+
+test('OpenClaw node rejects mismatched setup code server and surfaces pairing_required status', async () => {
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      const params = frame.params as { role?: string }
+      if (params.role === 'node') {
+        emit({ type: 'res', id: frame.id, ok: false, error: { message: 'pairing_required' } })
+        return
+      }
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+    }
+  })
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'wss://alpha.openclaw.test',
+      protocol: 'gateway-ws',
+      godMode: 'auto'
+    }
+  })
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ WebSocketImpl }), deactivate },
+    { host }
+  )
+
+  const wrongServerCode = Buffer.from(
+    JSON.stringify({
+      url: 'wss://beta.openclaw.test',
+      bootstrapToken: 'boot-beta',
+      expiresAtMs: Date.now() + 60_000
+    }),
+    'utf8'
+  ).toString('base64url')
+  const mismatch = await worker.request('clawca.pairNodeWithSetupCode', { setupCode: wrongServerCode })
+  assert.equal(mismatch.node.status, 'error')
+  assert.ok(mismatch.node.detail.includes('不一致'))
+  assert.equal(mismatch.config.serverUrl, 'wss://alpha.openclaw.test')
+
+  const pairing = await worker.request('clawca.setNodeEnabled', { enabled: true })
+  assert.equal(pairing.node.status, 'pairing')
+  assert.ok(pairing.node.detail.includes('openclaw devices approve'))
+
+  await worker.deactivate()
+})

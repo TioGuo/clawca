@@ -657,8 +657,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       let status: NodeConnectionStatus = nodeStatus
       let detail = nodeDetail
       if (!enabled) {
-        status = 'disabled'
-        detail = '未启用 OpenClaw Node 远程直控（开启后支持离线/手机端直控本机 Orca）'
+        if (nodeStatus === 'error' || nodeStatus === 'pairing') {
+          status = nodeStatus
+          detail = nodeDetail
+        } else {
+          status = 'disabled'
+          detail = '未启用 OpenClaw Node 远程直控（开启后支持离线/手机端直控本机 Orca）'
+        }
       } else if (godMode === 'off') {
         status = 'disabled'
         detail = '已处于紧急停止状态，Node 远程直控已暂停'
@@ -807,8 +812,18 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const godMode = asGodMode(settings.godMode)
 
       if (!enabled || godMode === 'off' || !view.serverUrl || view.protocol === 'openai-http') {
-        nodeClient.disconnect(true)
-        nodeStatus = !enabled || godMode === 'off' ? 'disabled' : 'disconnected'
+        if (nodeClient.isConnected()) {
+          nodeClient.disconnect(true)
+        }
+        if (godMode === 'off') {
+          nodeStatus = 'disabled'
+        } else if (!enabled) {
+          if (nodeStatus !== 'error' && nodeStatus !== 'pairing') {
+            nodeStatus = 'disabled'
+          }
+        } else {
+          nodeStatus = 'disconnected'
+        }
         return
       }
 
