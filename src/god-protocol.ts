@@ -45,7 +45,7 @@ function asTargetAgentId(rec: Record<string, unknown>): string | undefined {
   )
 }
 
-function coerceCommand(raw: unknown): GodCommand | null {
+export function coerceGodCommand(raw: unknown): GodCommand | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
   const action = asNonEmptyString(rec.action)
@@ -157,11 +157,11 @@ export function parseGodCommands(text: string): GodCommand[] {
       const parsed = JSON.parse(body) as unknown
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          const cmd = coerceCommand(item)
+          const cmd = coerceGodCommand(item)
           if (cmd) results.push(cmd)
         }
       } else {
-        const cmd = coerceCommand(parsed)
+        const cmd = coerceGodCommand(parsed)
         if (cmd) results.push(cmd)
       }
     } catch {

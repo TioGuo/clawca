@@ -5,13 +5,22 @@ import {
   PersistentGatewayClient
 } from './gateway-session'
 import {
+  coerceGodCommand,
   describeGodCommand,
   parseGodCommands,
   type GodCommand
 } from './god-protocol'
 import {
+  OpenClawNodeClient,
+  ORCA_NODE_COMMANDS,
+  type NodeInvokeRequest,
+  type NodeInvokeResponse,
+  type NodeLifecycleStatus
+} from './node-session'
+import {
   abortOpenClawChat,
   buildGatewayConfig,
+  deriveWsUrl,
   extractTextFromContent,
   listOpenClawSessions,
   loadOpenClawHistory,
@@ -32,6 +41,9 @@ import type {
   ConnectionState,
   GodMode,
   HistoryMeta,
+  NodeConnectionStatus,
+  NodeInvokeLogEntry,
+  NodeState,
   OpenClawProtocol,
   OpenClawSessionSummary,
   OrcaTerminalSummary,
@@ -78,6 +90,10 @@ const TOKEN_SECRET_KEY = 'openclaw.token'
 const DEVICE_TOKEN_SECRET_KEY = 'openclaw.deviceToken'
 const DEVICE_SCOPES_STORAGE_KEY = 'device.scopes'
 const DEVICE_IDENTITY_SECRET_KEY = 'openclaw.deviceIdentity'
+const NODE_DEVICE_IDENTITY_SECRET_KEY = 'openclaw.nodeDeviceIdentity'
+const NODE_DEVICE_TOKEN_SECRET_KEY = 'openclaw.nodeDeviceToken'
+const NODE_INVOKES_KEY = 'node.recentInvokes'
+const MAX_NODE_INVOKE_LOG = 10
 const MAX_STORED_MESSAGES = 500
 const HISTORY_PAGE_SIZE = 60
 const MAX_TERMINAL_LINES = 45
@@ -98,6 +114,7 @@ export interface WorkerRuntimeDeps {
 }
 
 let activeGatewayForDeactivate: PersistentGatewayClient | null = null
+let activeNodeForDeactivate: OpenClawNodeClient | null = null
 let activeChatWatchTimer: ReturnType<typeof setInterval> | null = null
 
 export function deactivate(): void {
@@ -105,6 +122,8 @@ export function deactivate(): void {
     clearInterval(activeChatWatchTimer)
     activeChatWatchTimer = null
   }
+  activeNodeForDeactivate?.dispose()
+  activeNodeForDeactivate = null
   activeGatewayForDeactivate?.dispose()
   activeGatewayForDeactivate = null
 }
@@ -202,6 +221,61 @@ async function getOrCreateDeviceIdentity(orca: OrcaWorkerApi): Promise<DeviceIde
   const created = generateDeviceIdentity()
   await orca.secrets.set(DEVICE_IDENTITY_SECRET_KEY, JSON.stringify(created))
   return created
+}
+
+async function readNodeDeviceIdentity(orca: OrcaWorkerApi): Promise<DeviceIdentity | null> {
+  const raw = await orca.secrets.get(NODE_DEVICE_IDENTITY_SECRET_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return isDeviceIdentity(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+async function getOrCreateNodeDeviceIdentity(orca: OrcaWorkerApi): Promise<DeviceIdentity> {
+  const existing = await readNodeDeviceIdentity(orca)
+  if (existing) return existing
+  const created = generateDeviceIdentity()
+  await orca.secrets.set(NODE_DEVICE_IDENTITY_SECRET_KEY, JSON.stringify(created))
+  return created
+}
+
+function isNodeInvokeLogEntry(value: unknown): value is NodeInvokeLogEntry {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.command === 'string' &&
+    (rec.status === 'ok' || rec.status === 'approval_required' || rec.status === 'error') &&
+    typeof rec.summary === 'string' &&
+    typeof rec.at === 'number'
+  )
+}
+
+async function readNodeInvokes(orca: OrcaWorkerApi, serverUrl: string): Promise<NodeInvokeLogEntry[]> {
+  if (!serverUrl) return []
+  const raw = await orca.storage.get(
+    NODE_INVOKES_KEY + '.' + createHash('sha256').update(serverUrl).digest('hex')
+  )
+  if (!Array.isArray(raw)) return []
+  return raw.filter(isNodeInvokeLogEntry)
+}
+
+async function appendNodeInvoke(
+  orca: OrcaWorkerApi,
+  serverUrl: string,
+  entry: NodeInvokeLogEntry
+): Promise<NodeInvokeLogEntry[]> {
+  if (!serverUrl) return []
+  const prev = await readNodeInvokes(orca, serverUrl)
+  const next = [...prev, entry].slice(-MAX_NODE_INVOKE_LOG)
+  await orca.storage.set(
+    NODE_INVOKES_KEY + '.' + createHash('sha256').update(serverUrl).digest('hex'),
+    next
+  )
+  return next
 }
 
 async function readDeviceScopes(orca: OrcaWorkerApi): Promise<string[] | null> {
@@ -504,10 +578,14 @@ function toTerminalMeta(tail: { title: string; lineCount: number }): ChatTermina
   }
 }
 
-async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promise<void> {
+async function syncStatusBar(
+  orca: OrcaWorkerApi,
+  state: ConnectionState,
+  nodeConnected = false
+): Promise<void> {
   if (!orca.host.has('statusBar.update')) return
   const tone =
-    state.status === 'connected'
+    state.status === 'connected' || nodeConnected
       ? 'success'
       : state.status === 'error'
         ? 'danger'
@@ -517,20 +595,26 @@ async function syncStatusBar(orca: OrcaWorkerApi, state: ConnectionState): Promi
   const text =
     state.status === 'connected'
       ? state.liveConnected
-        ? 'Clawca · 长连接'
-        : 'Clawca · 在线'
-      : state.status === 'error'
-        ? 'Clawca · 离线'
-        : state.status === 'idle'
-          ? 'Clawca · 待连接'
-          : 'Clawca · 未配置'
+        ? nodeConnected
+          ? 'Clawca · 长连接 · Node'
+          : 'Clawca · 长连接'
+        : nodeConnected
+          ? 'Clawca · 在线 · Node'
+          : 'Clawca · 在线'
+      : nodeConnected
+        ? 'Clawca · Node 在线'
+        : state.status === 'error'
+          ? 'Clawca · 离线'
+          : state.status === 'idle'
+            ? 'Clawca · 待连接'
+            : 'Clawca · 未配置'
   try {
     await orca.host.call('statusBar.update', {
       id: 'clawca-status',
       text,
       icon: 'bot',
       tone,
-      tooltip: state.detail
+      tooltip: nodeConnected ? `${state.detail}（OpenClaw Node 在线）` : state.detail
     })
   } catch {
     // Status bar updates are desktop-only; ignore when unsupported in headless environments.
@@ -554,8 +638,193 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     let chatPollInFlight = false
     let teamEpoch = 0
     const approving = new Set<string>()
+    let nodeStatus: NodeConnectionStatus = 'disabled'
+    let nodeDetail = '未启用 OpenClaw Node 远程直控（开启后可从手机/其他会话免弹窗直控本机 Orca）'
     const teamEnabled = async (epoch: number) =>
       (await orca.settings.get()).godMode !== 'off' && epoch === teamEpoch
+
+    const readNodeState = async (): Promise<NodeState> => {
+      const [settings, nodeIdentity, nodeDeviceToken] = await Promise.all([
+        orca.settings.get(),
+        readNodeDeviceIdentity(orca),
+        orca.secrets.get(NODE_DEVICE_TOKEN_SECRET_KEY)
+      ])
+      const serverUrl = asString(settings.serverUrl, '').trim()
+      const enabled = Boolean(settings.nodeEnabled)
+      const godMode = asGodMode(settings.godMode)
+      const recentInvokes = await readNodeInvokes(orca, serverUrl)
+
+      let status: NodeConnectionStatus = nodeStatus
+      let detail = nodeDetail
+      if (!enabled) {
+        status = 'disabled'
+        detail = '未启用 OpenClaw Node 远程直控（开启后支持离线/手机端直控本机 Orca）'
+      } else if (godMode === 'off') {
+        status = 'disabled'
+        detail = '已处于紧急停止状态，Node 远程直控已暂停'
+      } else if (!serverUrl) {
+        status = 'disconnected'
+        detail = '请先配置云端 OpenClaw 地址'
+      } else if (asProtocol(settings.protocol) === 'openai-http') {
+        status = 'error'
+        detail = 'OpenClaw Node 需要 Gateway WebSocket 协议（当前为 HTTP 模式）'
+      } else if (nodeClient.isConnected()) {
+        status = 'connected'
+      }
+
+      return {
+        enabled,
+        status,
+        detail,
+        nodeDeviceIdShort: nodeIdentity ? nodeIdentity.deviceId.slice(0, 12) : null,
+        hasNodeDeviceToken: Boolean(nodeDeviceToken && nodeDeviceToken.trim().length > 0),
+        commands: [...ORCA_NODE_COMMANDS],
+        recentInvokes
+      }
+    }
+
+    const handleNodeInvoke = async (req: NodeInvokeRequest): Promise<NodeInvokeResponse> => {
+      const epoch = teamEpoch
+      const [settings, { view }] = await Promise.all([orca.settings.get(), readConfig(orca)])
+      const enabled = Boolean(settings.nodeEnabled)
+      const godMode = asGodMode(settings.godMode)
+      const recordLog = async (status: NodeInvokeLogEntry['status'], summary: string) => {
+        await appendNodeInvoke(orca, view.serverUrl, {
+          id: req.id,
+          command: req.command,
+          status,
+          summary: summary.slice(0, 140),
+          at: Date.now()
+        })
+      }
+
+      if (!enabled || godMode === 'off' || epoch !== teamEpoch) {
+        const msg = 'Clawca Node 未启用或已处于紧急停止状态'
+        await recordLog('error', msg)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: false, error: { code: 'NODE_DISABLED', message: msg } }
+      }
+
+      if (!(ORCA_NODE_COMMANDS as readonly string[]).includes(req.command)) {
+        const msg = `不支持的 Node 命令：${req.command}`
+        await recordLog('error', msg)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: false, error: { code: 'UNKNOWN_COMMAND', message: msg } }
+      }
+
+      if (req.command === 'orca.status') {
+        const [workspace, team] = await Promise.all([
+          readCurrentWorkspace(orca),
+          readTeamState(orca)
+        ])
+        const activeAgents = team.agents.filter((a) => a.state !== 'closed')
+        const payload: Record<string, unknown> = {
+          ok: true,
+          command: 'orca.status',
+          godMode,
+          sessionKey: view.sessionKey,
+          workspace,
+          managedAgentCount: team.agents.length,
+          activeAgentCount: activeAgents.length,
+          subscribedAgentCount: activeAgents.filter((a) => a.subscribed).length
+        }
+        await recordLog('ok', `查询本机状态（活跃智能体 ${activeAgents.length} 个）`)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: true, payload }
+      }
+
+      const action = req.command.slice('orca.'.length)
+      const cmd = coerceGodCommand({ ...req.params, action })
+      if (!cmd) {
+        const msg = `命令 ${req.command} 缺少必要参数或参数格式无效`
+        await recordLog('error', msg)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: false, error: { code: 'INVALID_PARAMS', message: msg } }
+      }
+
+      const summary = describeGodCommand(cmd)
+      const isReadOnly =
+        cmd.action === 'list_projects' ||
+        cmd.action === 'list_agents' ||
+        cmd.action === 'read_agent'
+
+      if (!isReadOnly && godMode === 'approve') {
+        await queuePendingGodCommands(orca, [cmd], view.sessionKey)
+        const msg = `该操作已进入本机 Clawca 审批队列（${summary}），请在电脑端批准或切至全自动 God 模式`
+        await recordLog('approval_required', summary)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: false, error: { code: 'APPROVAL_REQUIRED', message: msg } }
+      }
+
+      try {
+        const result = await executeGodCommand(orca, cmd, view.sessionKey, orcaCli)
+        await refreshChatWatcher()
+        await recordLog('ok', summary)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: true, payload: result }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        await recordLog('error', `${summary}：${msg}`)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return { ok: false, error: { code: 'ACTION_FAILED', message: msg } }
+      }
+    }
+
+    const nodeClient = new OpenClawNodeClient(
+      {
+        onHello: (info) => {
+          if (info.issuedDeviceToken) {
+            void orca.secrets.set(NODE_DEVICE_TOKEN_SECRET_KEY, info.issuedDeviceToken)
+          }
+        },
+        onStatus: (state: NodeLifecycleStatus, detail?: string) => {
+          nodeStatus = state
+          if (detail) {
+            nodeDetail = detail
+          } else if (state === 'disconnected') {
+            nodeDetail = 'OpenClaw Node 已断开'
+          }
+          void buildSnapshot().then((snapshot) => {
+            void syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
+            broadcastSnapshot(orca, snapshot)
+          })
+        },
+        onInvoke: handleNodeInvoke
+      },
+      deps.WebSocketImpl
+    )
+
+    activeNodeForDeactivate?.dispose()
+    activeNodeForDeactivate = nodeClient
+
+    const syncNodeConnection = async (): Promise<void> => {
+      const [settings, { view, token }, nodeDeviceToken] = await Promise.all([
+        orca.settings.get(),
+        readConfig(orca),
+        orca.secrets.get(NODE_DEVICE_TOKEN_SECRET_KEY)
+      ])
+      const enabled = Boolean(settings.nodeEnabled)
+      const godMode = asGodMode(settings.godMode)
+
+      if (!enabled || godMode === 'off' || !view.serverUrl || view.protocol === 'openai-http') {
+        nodeClient.disconnect(true)
+        nodeStatus = !enabled || godMode === 'off' ? 'disabled' : 'disconnected'
+        return
+      }
+
+      const deviceIdentity = await getOrCreateNodeDeviceIdentity(orca)
+      try {
+        await nodeClient.ensureConnected({
+          wsUrl: deriveWsUrl(view.serverUrl),
+          token,
+          deviceToken: nodeDeviceToken,
+          deviceIdentity,
+          timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
+        })
+      } catch {
+        // Error/pairing detail is surfaced through onStatus into snapshot.node.
+      }
+    }
 
     const gateway = new PersistentGatewayClient(
       {
@@ -665,16 +934,17 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     const buildSnapshot = async (): Promise<ClawcaSnapshot> => {
       const { view } = await readConfig(orca)
-      const [messages, sessions, workspace, history, team] = await Promise.all([
+      const [messages, sessions, workspace, history, team, node] = await Promise.all([
         readMessages(orca, view),
         readSessions(orca, view),
         readCurrentWorkspace(orca),
         readHistoryMeta(orca, view),
-        readTeamState(orca)
+        readTeamState(orca),
+        readNodeState()
       ])
       activeSessionKey = view.sessionKey
       const connection = await readConnection(orca, view.serverUrl, gateway.isConnected())
-      return { config: view, connection, messages, sessions, workspace, history, team }
+      return { config: view, connection, messages, sessions, workspace, history, team, node }
     }
 
     const broadcastSnapshot = (targetOrca: OrcaWorkerApi, snapshot: ClawcaSnapshot): void => {
@@ -818,7 +1088,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.state', async () => {
       const snapshot = await buildSnapshot()
-      await syncStatusBar(orca, snapshot.connection)
+      await syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
       return snapshot
     })
 
@@ -828,9 +1098,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       if (typeof patch.serverUrl === 'string') {
         if (previous.view.serverUrl !== patch.serverUrl.trim()) {
           teamEpoch++
+          nodeClient.disconnect(true)
           await Promise.all([
             orca.secrets.delete(TOKEN_SECRET_KEY),
             orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
+            orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY),
             orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
           ])
         }
@@ -854,6 +1126,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
       const { view } = await readConfig(orca)
       await saveConnection(orca, defaultConnection(view.serverUrl))
+      await syncNodeConnection()
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -883,7 +1156,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           sessions: await readSessions(orca, view),
           workspace: await readCurrentWorkspace(orca),
           history: await readHistoryMeta(orca, view),
-          team: await readTeamState(orca)
+          team: await readTeamState(orca),
+          node: await readNodeState()
         }
         broadcastSnapshot(orca, snapshot)
         return snapshot
@@ -910,6 +1184,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           })
 
           teamEpoch++
+          if (currentView.serverUrl !== candidateUrl) {
+            nodeClient.disconnect(true)
+            await orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY)
+          }
           await orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY)
           await orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
           await orca.settings.set('serverUrl', candidateUrl)
@@ -1331,9 +1609,17 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     orca.panels.handle('clawca.setGodMode', async ({ mode }: { mode: GodMode }) => {
       teamEpoch++
       await orca.settings.set('godMode', asGodMode(mode))
-      if (mode === 'off') await savePendingActions(orca, [])
+      if (mode === 'off') {
+        await savePendingActions(orca, [])
+        nodeClient.disconnect(true)
+        nodeStatus = 'disabled'
+        nodeDetail = '已处于紧急停止状态，Node 远程直控已暂停'
+      } else {
+        await syncNodeConnection()
+      }
       await refreshChatWatcher()
       const snapshot = await buildSnapshot()
+      await syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
       broadcastSnapshot(orca, snapshot)
       return snapshot
     })
@@ -1458,6 +1744,123 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
     )
 
+    orca.panels.handle('clawca.setNodeEnabled', async ({ enabled }: { enabled: boolean }) => {
+      await orca.settings.set('nodeEnabled', Boolean(enabled))
+      if (!enabled) {
+        nodeClient.disconnect(true)
+        nodeStatus = 'disabled'
+        nodeDetail = '已关闭 OpenClaw Node 远程直控'
+      } else {
+        await syncNodeConnection()
+      }
+      const snapshot = await buildSnapshot()
+      await syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
+    orca.panels.handle(
+      'clawca.pairNodeWithSetupCode',
+      async ({ setupCode }: { setupCode: string }, { signal }) => {
+        let decoded
+        try {
+          decoded = decodeSetupCode(setupCode)
+        } catch (err) {
+          nodeStatus = 'error'
+          nodeDetail = err instanceof Error ? err.message : String(err)
+          const snapshot = await buildSnapshot()
+          broadcastSnapshot(orca, snapshot)
+          return snapshot
+        }
+
+        const deviceIdentity = await getOrCreateNodeDeviceIdentity(orca)
+        const { view } = await readConfig(orca)
+        const candidates = Array.from(new Set([decoded.url, ...(decoded.urls ?? [])]))
+        if (view.serverUrl) {
+          const currentWs = deriveWsUrl(view.serverUrl)
+          if (!candidates.some((u) => deriveWsUrl(u) === currentWs)) {
+            nodeStatus = 'error'
+            nodeDetail = '设置码地址与当前 OpenClaw 服务器不一致，请先在「配置」切换到同一服务器'
+            const snapshot = await buildSnapshot()
+            broadcastSnapshot(orca, snapshot)
+            return snapshot
+          }
+        }
+
+        nodeClient.disconnect(true)
+        let lastError: unknown = null
+        for (const candidateUrl of candidates) {
+          try {
+            const info = await nodeClient.ensureConnected(
+              {
+                wsUrl: deriveWsUrl(candidateUrl),
+                bootstrapToken: decoded.bootstrapToken,
+                deviceIdentity,
+                timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
+              },
+              signal
+            )
+            if (info.issuedDeviceToken) {
+              await orca.secrets.set(NODE_DEVICE_TOKEN_SECRET_KEY, info.issuedDeviceToken)
+            }
+            if (!view.serverUrl) {
+              await orca.settings.set('serverUrl', candidateUrl)
+              await orca.settings.set('protocol', 'gateway-ws')
+            }
+            await orca.settings.set('nodeEnabled', true)
+            nodeStatus = 'connected'
+            nodeDetail = info.issuedDeviceToken
+              ? `Node 设置码配对成功（${candidateUrl}，${info.latencyMs}ms），设备凭据已加密保存`
+              : `Node 已连接（${candidateUrl}，${info.latencyMs}ms）`
+            if (info.issuedDeviceToken) {
+              nodeClient.disconnect(false)
+              await nodeClient.ensureConnected(
+                {
+                  wsUrl: deriveWsUrl(candidateUrl),
+                  deviceToken: info.issuedDeviceToken,
+                  deviceIdentity,
+                  timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
+                },
+                signal
+              )
+            }
+            const snapshot = await buildSnapshot()
+            await syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
+            broadcastSnapshot(orca, snapshot)
+            return snapshot
+          } catch (err) {
+            lastError = err
+          }
+        }
+
+        nodeStatus = 'error'
+        nodeDetail = lastError instanceof Error ? lastError.message : String(lastError ?? 'Node 配对失败')
+        const snapshot = await buildSnapshot()
+        broadcastSnapshot(orca, snapshot)
+        return snapshot
+      }
+    )
+
+    orca.panels.handle('clawca.clearNodeToken', async () => {
+      nodeClient.disconnect(true)
+      await orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY)
+      nodeStatus = 'disconnected'
+      nodeDetail = '已清除 Node 设备凭据'
+      const snapshot = await buildSnapshot()
+      await syncStatusBar(orca, snapshot.connection, false)
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
+    orca.panels.handle('clawca.reconnectNode', async () => {
+      nodeClient.disconnect(true)
+      await syncNodeConnection()
+      const snapshot = await buildSnapshot()
+      await syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
+      broadcastSnapshot(orca, snapshot)
+      return snapshot
+    })
+
     orca.panels.handle('clawca.syncTeamProtocol', async (_input, { signal }) => {
       const { view } = await readConfig(orca)
       if (!view.serverUrl) return await buildSnapshot()
@@ -1530,12 +1933,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const cleanText = text.trim()
         const attachmentList = Array.isArray(attachments) ? attachments : []
         const { view, prevConnection, options } = await buildClientOptions(signal)
-        const [existing, sessions, workspace, history, team] = await Promise.all([
+        const [existing, sessions, workspace, history, team, node] = await Promise.all([
           readMessages(orca, view),
           readSessions(orca, view),
           readCurrentWorkspace(orca),
           readHistoryMeta(orca, view),
-          readTeamState(orca)
+          readTeamState(orca),
+          readNodeState()
         ])
 
         const terminalTail = includeTerminalOutput
@@ -1573,7 +1977,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           sessions,
           workspace,
           history,
-          team
+          team,
+          node
         })
 
         const replyId = makeMessageId('assistant')
@@ -1782,15 +2187,17 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.settings.onDidChange(() => {
       void refreshChatWatcher()
+      void syncNodeConnection()
       void buildSnapshot().then((snapshot) => {
-        void syncStatusBar(orca, snapshot.connection)
+        void syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
         broadcastSnapshot(orca, snapshot)
       })
     })
 
     void buildSnapshot().then((snapshot) => {
-      void syncStatusBar(orca, snapshot.connection)
+      void syncStatusBar(orca, snapshot.connection, nodeClient.isConnected())
       void warmPersistentConnection()
+      void syncNodeConnection()
       void refreshChatWatcher()
     })
   }
