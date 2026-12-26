@@ -1,0 +1,81 @@
+name: Bug 反馈
+description: 反馈程序错误、连接异常、军团/Node 故障或与预期不符的行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与实际表现
+      description: 简明描述遇到了什么问题，以及实际发生了什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 列出可以稳定复现该问题的操作步骤。
+      placeholder: |
+        1. 在 Orca 中打开 Clawca 面板并连接 OpenClaw...
+        2. 执行某项操作（如发送消息、开启军团/Node、触发自动化）...
+        3. 出现异常表现...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      description: 你期望正常情况下应该如何表现？
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本信息（Clawca / Orca / OpenClaw）
+      description: 请填写 Clawca 版本（运行 `orca plugin list` 或查看 `orca-plugin.json`，本地开发版可附 `git rev-parse --short HEAD`）、Orca 版本（运行 `orca --version`）及 OpenClaw Gateway 版本（如已知）。
+      placeholder: "例如：Clawca v1.0.0 / Orca 1.4.316 / OpenClaw 2026.x"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 运行环境 / 平台
+      description: 请选择运行 Orca 宿主及 Clawca 插件的平台环境。
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - WSL / 远程 Orca 环境
+    validations:
+      required: true
+
+  - type: input
+    id: system_info
+    attributes:
+      label: 系统版本、连接协议与运行配置（选填）
+      description: 例如操作系统版本、安装方式（`orca plugin install` / `orca plugin dev load`）、连接协议（自动检测 / Gateway WS / OpenAI HTTP）、军团模式（关闭 / 审批 / 全自动 God）及是否开启 OpenClaw Node 直控。
+      placeholder: "例如：Windows 11 24H2 / orca plugin install / Gateway WS / 审批模式 / Node 已开启"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs_or_screenshots
+    attributes:
+      label: 截图、录屏或日志（选填）
+      description: 可直接拖拽截图/录屏，或粘贴相关报错日志。可通过 `orca plugin logs <plugin-key>`（如 `tioguo.clawca`，可先用 `orca plugin list` 确认）获取插件 Worker 日志，若涉及 Node 远程直控也可附「军团」面板中的调用审计记录。请务必先脱敏 Token、设置码（Setup Code）或密钥等敏感信息。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 Issues，确认没有重复反馈。
+          required: true
+        - label: 我已确认提交内容、日志与截图中不包含 Token、设置码或个人密钥等敏感信息。
+          required: true
