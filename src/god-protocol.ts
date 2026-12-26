@@ -22,6 +22,29 @@ export type GodCommand =
   | { action: 'unsubscribe_agent'; terminalId: string }
   | { action: 'read_agent'; terminalId: string; maxLines?: number }
   | { action: 'send_agent'; terminalId: string; prompt: string; now?: boolean }
+  | { action: 'list_automations' }
+  | {
+      action: 'create_automation'
+      name: string
+      prompt: string
+      agent: string
+      schedule: string
+      projectId?: string
+      projectName?: string
+      workspaceId?: string
+      timezone?: string
+      enabled?: boolean
+    }
+  | {
+      action: 'update_automation'
+      automationId: string
+      name?: string
+      prompt?: string
+      schedule?: string
+      timezone?: string
+      enabled?: boolean
+    }
+  | { action: 'delete_automation'; automationId: string }
 
 export const DEFAULT_WATCH_STATES: AgentWatchState[] = ['done', 'blocked', 'waiting']
 
@@ -141,6 +164,71 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
       }
     }
 
+    case 'list_automations':
+      return { action: 'list_automations' }
+
+    case 'create_automation': {
+      for (const key of ['projectId', 'projectName', 'project', 'workspaceId']) {
+        if (key in rec && !asNonEmptyString(rec[key])) return null
+      }
+      if (rec.project && rec.projectName && rec.project !== rec.projectName) return null
+      const name = asNonEmptyString(rec.name)
+      const prompt = asNonEmptyString(rec.prompt)
+      const schedule = asNonEmptyString(rec.schedule) ?? asNonEmptyString(rec.cron)
+      if (!name || !prompt || !schedule) return null
+      const agent = asNonEmptyString(rec.agent) ?? 'codex'
+      const projectId = asNonEmptyString(rec.projectId)
+      const projectName = asNonEmptyString(rec.projectName) ?? asNonEmptyString(rec.project)
+      const workspaceId = asNonEmptyString(rec.workspaceId)
+      const timezone = asNonEmptyString(rec.timezone)
+      return {
+        action: 'create_automation',
+        name,
+        prompt,
+        agent,
+        schedule,
+        ...(projectId ? { projectId } : {}),
+        ...(projectName ? { projectName } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(timezone ? { timezone } : {}),
+        ...(typeof rec.enabled === 'boolean' ? { enabled: rec.enabled } : {})
+      }
+    }
+
+    case 'update_automation': {
+      const automationId = asNonEmptyString(rec.automationId) ?? asNonEmptyString(rec.id)
+      if (!automationId) return null
+      const name = asNonEmptyString(rec.name)
+      const prompt = asNonEmptyString(rec.prompt)
+      const schedule = asNonEmptyString(rec.schedule) ?? asNonEmptyString(rec.cron)
+      const timezone = asNonEmptyString(rec.timezone)
+      const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : undefined
+      if (
+        name === undefined &&
+        prompt === undefined &&
+        schedule === undefined &&
+        timezone === undefined &&
+        enabled === undefined
+      ) {
+        return null
+      }
+      return {
+        action: 'update_automation',
+        automationId,
+        ...(name !== undefined ? { name } : {}),
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(schedule !== undefined ? { schedule } : {}),
+        ...(timezone !== undefined ? { timezone } : {}),
+        ...(enabled !== undefined ? { enabled } : {})
+      }
+    }
+
+    case 'delete_automation': {
+      const automationId = asNonEmptyString(rec.automationId) ?? asNonEmptyString(rec.id)
+      if (!automationId) return null
+      return { action: 'delete_automation', automationId }
+    }
+
     default:
       return null
   }
@@ -198,6 +286,19 @@ export function describeGodCommand(cmd: GodCommand): string {
       const mode = cmd.now ? '（立即插队）' : ''
       return `向智能体 ${cmd.terminalId} 追加任务${mode}：${cmd.prompt.slice(0, 48)}`
     }
+    case 'list_automations':
+      return '查询本机 Orca 定时自动化任务列表'
+    case 'create_automation': {
+      const target = cmd.projectName || cmd.projectId || cmd.workspaceId || '默认工作区'
+      return `在 ${target} 创建定时自动化「${cmd.name}」（${cmd.agent} · ${cmd.schedule}）`
+    }
+    case 'update_automation': {
+      const stateHint =
+        cmd.enabled === true ? '启用' : cmd.enabled === false ? '暂停' : '更新配置'
+      return `修改定时自动化 ${cmd.automationId}（${stateHint}）`
+    }
+    case 'delete_automation':
+      return `删除 Clawca 创建的定时自动化 ${cmd.automationId}`
   }
 }
 
@@ -256,6 +357,7 @@ export function buildGodBriefMessage(params: {
     '6. 取消订阅：{"action":"unsubscribe_agent","agentId":"<agentId>"}',
     '7. 主动查看智能体输出/对话：{"action":"read_agent","agentId":"<agentId>","maxLines":60}',
     '8. 关闭自建终端智能体：{"action":"close_agent","agentId":"<agentId>"}（用户授权接管的会话不可远程关闭）',
+    '9. 管理 Orca 定时自动化：{"action":"list_automations"} / {"action":"create_automation","name":"每日巡检","projectName":"项目名","agent":"codex","schedule":"0 9 * * 1-5","prompt":"任务说明"} / {"action":"update_automation","automationId":"<id>","enabled":false} / {"action":"delete_automation","automationId":"<id>"}（远程仅允许修改/删除 Clawca 创建的自动化）',
     '',
     '当前本机 Orca 项目：',
     ...projectLines,

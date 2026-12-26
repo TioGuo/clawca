@@ -84,6 +84,23 @@ export type NodeState = {
   hasNodeDeviceToken: boolean
   commands: string[]
   recentInvokes: NodeInvokeLogEntry[]
+  eventsSentCount: number
+  lastEventSentAt: number | null
+}
+
+export type OrcaAutomationSummary = {
+  id: string
+  name: string
+  agent: string
+  promptPreview: string
+  projectId: string | null
+  workspaceId: string | null
+  schedule: string | null
+  timezone: string
+  enabled: boolean
+  nextRunAt: number | null
+  lastRunAt: number | null
+  createdByThisPlugin: boolean
 }
 
 export type ClawcaConfigView = {
@@ -238,6 +255,15 @@ declare module 'orca' {
     'clawca.pairNodeWithSetupCode': { input: { setupCode: string }; output: ClawcaSnapshot }
     'clawca.clearNodeToken': { output: ClawcaSnapshot }
     'clawca.reconnectNode': { output: ClawcaSnapshot }
+    'clawca.listAutomations': { output: { automations: OrcaAutomationSummary[]; supported: boolean } }
+    'clawca.toggleAutomation': {
+      input: { automationId: string; enabled: boolean }
+      output: { ok: boolean; reason?: string; automations: OrcaAutomationSummary[] }
+    }
+    'clawca.deleteAutomation': {
+      input: { automationId: string }
+      output: { ok: boolean; reason?: string; automations: OrcaAutomationSummary[] }
+    }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {

@@ -166,6 +166,12 @@
     },
     {
       "kind": "agent:launch"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "automation:write"
     }
   ]
 }

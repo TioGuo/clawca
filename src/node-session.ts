@@ -16,7 +16,11 @@ export const ORCA_NODE_COMMANDS = [
   'orca.read_agent',
   'orca.subscribe_agent',
   'orca.unsubscribe_agent',
-  'orca.close_agent'
+  'orca.close_agent',
+  'orca.list_automations',
+  'orca.create_automation',
+  'orca.update_automation',
+  'orca.delete_automation'
 ] as const
 
 export type OrcaNodeCommand = (typeof ORCA_NODE_COMMANDS)[number]
@@ -146,6 +150,30 @@ export class OpenClawNodeClient {
   isConnected(): boolean {
     const WsCtor = this.WebSocketImpl ?? globalThis.WebSocket
     return Boolean(this.ws && this.connected && this.ws.readyState === WsCtor.OPEN)
+  }
+
+  sendEvent(event: string, payload: Record<string, unknown>): boolean {
+    const ws = this.ws
+    const WsCtor = this.WebSocketImpl ?? globalThis.WebSocket
+    if (!ws || !this.connected || ws.readyState !== WsCtor.OPEN) return false
+    const cleanEvent = event.trim()
+    if (!cleanEvent) return false
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'req',
+          id: randomId('node-evt'),
+          method: 'node.event',
+          params: {
+            event: cleanEvent,
+            payloadJSON: JSON.stringify(payload)
+          }
+        })
+      )
+      return true
+    } catch {
+      return false
+    }
   }
 
   async ensureConnected(
