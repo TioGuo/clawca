@@ -117,7 +117,9 @@ flowchart LR
 
 从 v0.8.1 起，面板通过 `clawca.draft` 将文字按服务器和会话键写入 Orca 加密存储。附件与重试记录只暂存在面板内存里。重试由用户主动触发。HTTP 上下文排除失败消息，军团反馈失败会单独显示，防止误重发已成功的用户消息。
 
-## v0.9.0 的本机智能体接管、追加任务与聊天回传
+## 本机智能体接管、追加任务与聊天回传
+
+接管与订阅变更会更新授权标识。注册表逐次串行修改，外部读取不占用写入队列。轮询和状态事件共享授权检查，回写及发送前分别核对记录，撤销后重新接管也不会沿用上一次读取。
 
 `src/orca-cli.ts` 通过 `ORCA_CLI_COMMAND`（默认 `orca`）调用本机 `orca agent list/read/send --json --environment local`，与宿主 API `agents.list` / `terminal.sendText` 协同支持两类托管智能体（`terminal` 与 `chat`）：
 
