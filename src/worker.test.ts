@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import type { OrcaCliAdapter, OrcaCliAgentInfo } from './orca-cli'
 import { sendOpenClawChat } from './openclaw-client'
 import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
@@ -975,5 +976,365 @@ test('encrypted text drafts survive worker reload and clear only the requested c
   await worker.request('clawca.draft', { ...a, text: '' })
   assert.equal((await worker.request('clawca.draft', a)).text, '')
   assert.equal((await worker.request('clawca.draft', b)).text, '第二条')
+  await worker.deactivate()
+})
+
+test('per-agent adoption keeps other Orca chats private, supports send_agent/read_agent, and blocks remote close', async () => {
+  const sentChatCalls: Array<{ id: string; text: string; now?: boolean }> = []
+  const sentTerminalCalls: Array<{ terminalId: string; text: string; enter?: boolean }> = []
+  let closeCalls = 0
+
+  const cliAgents: OrcaCliAgentInfo[] = [
+    {
+      orcaSessionId: 'chat-secret',
+      kind: 'chat',
+      agent: 'antigravity',
+      state: 'done',
+      worktreeId: 'wt-secret',
+      workspace: 'main',
+      repo: 'PrivateRepo',
+      hostId: 'local',
+      paneKey: 'pane-secret',
+      terminalId: null,
+      title: '私密对话',
+      lastAssistantMessage: '机密内容',
+      updatedAt: 1000
+    },
+    {
+      orcaSessionId: 'chat-work',
+      kind: 'chat',
+      agent: 'codex',
+      state: 'done',
+      worktreeId: 'wt-clawca',
+      workspace: 'main',
+      repo: 'Clawca',
+      hostId: 'local',
+      paneKey: 'pane-work',
+      terminalId: null,
+      title: '前端重构对话',
+      lastAssistantMessage: '已完成初版布局',
+      updatedAt: 2000
+    }
+  ]
+
+  const orcaCli: OrcaCliAdapter = {
+    async listAgents() {
+      return cliAgents
+    },
+    async readAgent(id) {
+      return {
+        orcaSessionId: id.replace(/^orca_session_id:/, ''),
+        kind: 'chat',
+        agent: 'codex',
+        state: 'done',
+        entries: [
+          { kind: 'message', role: 'user', text: '帮我补齐单元测试' },
+          { kind: 'message', role: 'assistant', text: '已补齐 6 条单元测试并全部通过。' }
+        ],
+        limited: false
+      }
+    },
+    async sendChatAgent(id, text, options) {
+      sentChatCalls.push({ id, text, now: options?.now })
+      return {
+        accepted: true,
+        queued: !options?.now,
+        requestId: `req-${sentChatCalls.length}`,
+        state: options?.now ? 'working' : 'queued'
+      }
+    }
+  }
+
+  let api!: OrcaWorkerApi
+  const host = mockHost({
+    settings: {
+      serverUrl: 'https://adopt.test',
+      protocol: 'openai-http',
+      sessionKey: 'agent:main:main',
+      godMode: 'auto'
+    },
+    results: {
+      'workspace.list': () => ({
+        workspaces: [
+          {
+            id: 'ws-clawca',
+            kind: 'worktree',
+            name: 'main',
+            project: 'Clawca',
+            projectId: 'proj-1',
+            path: '/Clawca',
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      }),
+      'agents.list': () => ({
+        agents: [
+          {
+            terminalId: 'term-existing',
+            title: 'claude',
+            agent: 'claude',
+            state: 'working',
+            stateStartedAt: 3000,
+            sessionId: null,
+            task: { title: '修复样式' }
+          }
+        ]
+      }),
+      'terminal.sendText': (params: { terminalId: string; text: string; enter?: boolean }) => {
+        sentTerminalCalls.push(params)
+        return { accepted: true }
+      },
+      'terminal.close': () => {
+        closeCalls++
+        return { closed: true }
+      }
+    }
+  })
+
+  const activator = createWorkerActivator({ orcaCli })
+  const worker = await mountWorker(
+    {
+      default(orca) {
+        api = orca
+        activator(orca)
+      },
+      deactivate
+    },
+    { host }
+  )
+
+  // Before adoption, OpenClaw sees ZERO local agents.
+  const beforeList = await executeGodCommand(api, { action: 'list_agents' }, 'agent:main:main', orcaCli)
+  assert.deepEqual(beforeList.agents, [])
+
+  // Local panel discovery sees both chat agents + existing terminal agent.
+  const discovered = await worker.request('clawca.discoverAgents')
+  assert.equal(discovered.agents.length, 3)
+  assert.equal(discovered.agents.every((a) => a.alreadyManaged === false), true)
+
+  // User explicitly adopts chat-work and term-existing (NOT chat-secret).
+  await worker.request('clawca.adoptAgent', { agentId: 'orca_session_id:chat-work' })
+  await worker.request('clawca.adoptAgent', { agentId: 'term-existing' })
+
+  const afterList = (await executeGodCommand(
+    api,
+    { action: 'list_agents' },
+    'agent:main:main',
+    orcaCli
+  )) as { agents: Array<Record<string, unknown>> }
+  assert.equal(afterList.agents.length, 2)
+  assert.equal(afterList.agents.some((a) => String(a.agentId).includes('chat-secret')), false)
+  assert.equal(afterList.agents.every((a) => a.adopted === true && a.subscribed === false), true)
+
+  // OpenClaw cannot access non-adopted chat-secret.
+  await assert.rejects(
+    executeGodCommand(
+      api,
+      { action: 'read_agent', terminalId: 'orca_session_id:chat-secret' },
+      'agent:main:main',
+      orcaCli
+    ),
+    /本会话/
+  )
+
+  // send_agent to adopted chat supports both default queue and --now steering.
+  const chatSendQueued = await executeGodCommand(
+    api,
+    { action: 'send_agent', terminalId: 'orca_session_id:chat-work', prompt: '跑完记得检查类型' },
+    'agent:main:main',
+    orcaCli
+  )
+  assert.equal(chatSendQueued.ok, true)
+  assert.equal(chatSendQueued.queued, true)
+
+  const chatSendNow = await worker.request('clawca.sendToAgent', {
+    agentId: 'orca_session_id:chat-work',
+    prompt: '先停一下，优先修 build',
+    now: true
+  })
+  assert.equal(chatSendNow.ok, true)
+  assert.deepEqual(sentChatCalls, [
+    { id: 'orca_session_id:chat-work', text: '跑完记得检查类型', now: false },
+    { id: 'orca_session_id:chat-work', text: '先停一下，优先修 build', now: true }
+  ])
+
+  // send_agent to adopted terminal sends text + enter via terminal.sendText.
+  const termSend = await executeGodCommand(
+    api,
+    { action: 'send_agent', terminalId: 'term-existing', prompt: 'npm test' },
+    'agent:main:main',
+    orcaCli
+  )
+  assert.equal(termSend.ok, true)
+  assert.deepEqual(sentTerminalCalls, [{ terminalId: 'term-existing', text: 'npm test', enter: true }])
+
+  // read_agent reads chat transcript cleanly.
+  const readChat = await executeGodCommand(
+    api,
+    { action: 'read_agent', terminalId: 'orca_session_id:chat-work', maxLines: 10 },
+    'agent:main:main',
+    orcaCli
+  )
+  assert.equal(readChat.kind, 'chat')
+  assert.ok(String(readChat.output).includes('已补齐 6 条单元测试并全部通过'))
+
+  // Adopted agents cannot be closed remotely by OpenClaw.
+  await assert.rejects(
+    executeGodCommand(
+      api,
+      { action: 'close_agent', terminalId: 'orca_session_id:chat-work' },
+      'agent:main:main',
+      orcaCli
+    ),
+    /接管/
+  )
+  await assert.rejects(
+    executeGodCommand(
+      api,
+      { action: 'close_agent', terminalId: 'term-existing' },
+      'agent:main:main',
+      orcaCli
+    ),
+    /接管/
+  )
+  assert.equal(closeCalls, 0)
+
+  // Unadopting removes from Clawca without closing the user's session.
+  const afterUnadopt = await worker.request('clawca.unadoptAgent', {
+    agentId: 'orca_session_id:chat-work'
+  })
+  assert.equal(afterUnadopt.team.agents.length, 1)
+  assert.equal(closeCalls, 0)
+  await worker.deactivate()
+})
+
+test('subscribed chat agents report new replies via polling and status events without duplicates', async () => {
+  const sentToOpenClaw: string[] = []
+  let liveState: 'working' | 'done' = 'working'
+  let liveUpdatedAt = 5000
+  let latestReply = '初始回复'
+
+  const orcaCli: OrcaCliAdapter = {
+    async listAgents() {
+      return [
+        {
+          orcaSessionId: 'chat-live',
+          kind: 'chat',
+          agent: 'antigravity',
+          state: liveState,
+          worktreeId: 'wt-live',
+          workspace: 'main',
+          repo: 'Clawca',
+          hostId: 'local',
+          paneKey: 'pane-chat-live',
+          terminalId: null,
+          title: '实时联调任务',
+          lastAssistantMessage: latestReply,
+          updatedAt: liveUpdatedAt
+        }
+      ]
+    },
+    async readAgent() {
+      return {
+        orcaSessionId: 'chat-live',
+        kind: 'chat',
+        agent: 'antigravity',
+        state: liveState,
+        entries: [{ kind: 'message', role: 'assistant', text: latestReply }],
+        limited: false
+      }
+    },
+    async sendChatAgent() {
+      liveState = 'working'
+      return { accepted: true, queued: false, requestId: 'req-live', state: 'working' }
+    }
+  }
+
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      messages?: Array<{ role: string; content: string }>
+    }
+    const last = body.messages?.[body.messages.length - 1]?.content || ''
+    sentToOpenClaw.push(last)
+    return Response.json({ choices: [{ message: { content: '收到汇报。' } }] })
+  }
+
+  const host = mockHost({
+    settings: {
+      serverUrl: 'https://watch.test',
+      protocol: 'openai-http',
+      sessionKey: 'agent:main:main',
+      godMode: 'auto'
+    }
+  })
+
+  const worker = await mountWorker(
+    {
+      default: createWorkerActivator({
+        fetchImpl: fakeFetch,
+        orcaCli,
+        chatPollIntervalMs: 25
+      }),
+      deactivate
+    },
+    { host }
+  )
+
+  // Adopt while silent -> finishing must NOT notify OpenClaw.
+  await worker.request('clawca.adoptAgent', { agentId: 'orca_session_id:chat-live' })
+  liveState = 'done'
+  liveUpdatedAt = 5100
+  latestReply = '静默阶段的回复'
+  await new Promise((r) => setTimeout(r, 70))
+  assert.equal(sentToOpenClaw.length, 0)
+
+  // Enable subscription, start a new turn, then finish -> poll pushes reply once!
+  await worker.request('clawca.toggleAgentSubscription', {
+    terminalId: 'orca_session_id:chat-live',
+    subscribed: true
+  })
+  await worker.request('clawca.sendToAgent', {
+    agentId: 'orca_session_id:chat-live',
+    prompt: '请输出最终结果'
+  })
+  liveState = 'done'
+  liveUpdatedAt = 6000
+  latestReply = '已完成全部回归测试！'
+  await new Promise((r) => setTimeout(r, 90))
+  assert.equal(sentToOpenClaw.length, 1)
+  assert.ok(sentToOpenClaw[0]?.includes('[Clawca 订阅智能体消息]'))
+  assert.ok(sentToOpenClaw[0]?.includes('已完成全部回归测试！'))
+
+  // Extra poll ticks with unchanged state/digest must NOT duplicate-report.
+  await new Promise((r) => setTimeout(r, 90))
+  assert.equal(sentToOpenClaw.length, 1)
+
+  // Direct agent.status.changed matched by paneKey with a fresh reply reports once.
+  latestReply = '第二轮验证也通过了。'
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'wt-live',
+    paneKey: 'pane-chat-live',
+    state: 'done',
+    receivedAt: 7000
+  })
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(sentToOpenClaw.length, 2)
+  assert.ok(sentToOpenClaw[1]?.includes('第二轮验证也通过了。'))
+
+  // Emergency stop halts reporting immediately.
+  await worker.request('clawca.setGodMode', { mode: 'off' })
+  latestReply = '停机后的消息不应发送'
+  liveUpdatedAt = 8000
+  await worker.emit('agent.status.changed', {
+    workspaceId: 'wt-live',
+    paneKey: 'pane-chat-live',
+    state: 'done',
+    receivedAt: 8000
+  })
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(sentToOpenClaw.length, 2)
+
   await worker.deactivate()
 })
