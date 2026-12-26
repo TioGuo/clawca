@@ -101,7 +101,10 @@ Clawca/
 │   ├── openclaw-client.ts    # 云端 OpenClaw Gateway WS（配对/历史分页/附件/流式/中断）与 HTTP 客户端
 │   ├── worker.ts             # Orca trusted-worker（常驻长连接、实时推送、军团编排、钥匙串、状态栏）
 │   ├── panel.html            # Orca 侧边栏面板（对话 / 军团 / 配置、Enter 发送、附件、搜索、审批）
-│   └── worker.test.ts        # Worker 单元测试（配对、长连接、附件、上下文、终端、分页与 God 军团）
+│   └── worker.test.ts        # Worker 单元测试（配对、长连接、附件、上下文、终端、分页、军团、Node 与自动化）
+├── skills/
+│   └── clawca-orca/
+│       └── SKILL.md          # OpenClaw 侧技能模板（Node orca.* RPC + 对话 clawca 指令）
 ├── assets/
 │   └── brand/
 │       ├── clawca/           # Clawca 主视觉（svg / png / web / cover）

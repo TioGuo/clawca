@@ -7,7 +7,22 @@
 ## [Unreleased]
 
 ### Planned
-- 支持更多 OpenClaw Skill 模板导出与多工作区批量编排视图
+- 多工作区批量任务视图与自定义命令模板
+
+---
+
+## [1.0.0] - 2026-12-26
+
+> **Clawca 首个正式稳定版（`v1.0.0`）** — 完整打通 **OpenClaw ⇄ Orca** 双向生态闭环：原生聊天侧边栏、常驻长连接、工作区/终端上下文、军团总指挥、本机智能体逐个接管与追加任务、原生 `role=node` 后台直控、`node.event` 主动上报、Orca 定时自动化编排，以及开箱即用的 OpenClaw Skill。
+
+### Added
+- **官方 OpenClaw Skill 模板**（[`skills/clawca-orca/SKILL.md`](./skills/clawca-orca/SKILL.md)）：可直接放入云端 OpenClaw `skills/` 目录，涵盖全部 13 条 `orca.*` Node RPC 命令、`gateway.nodes.commands.allow` 白名单配置、`node.event` 事件说明与聊天 ` ```clawca ` 指挥协议。
+- **一键复制 OpenClaw Skill**（[`src/god-protocol.ts`](./src/god-protocol.ts)、[`src/worker.ts`](./src/worker.ts)、[`src/panel.html`](./src/panel.html)）：「军团」面板新增 **「复制 OpenClaw Skill」** 按钮（`clawca.exportSkill`），免手动整理提示词。
+
+### Changed
+- **统一客户端版本常量**：在 [`src/protocol.ts`](./src/protocol.ts) 定义 `CLAWCA_VERSION = '1.0.0'`，统一 `gateway-session.ts`、`openclaw-client.ts`、`node-session.ts` 握手版本并与 `orca-plugin.json` 通过单元测试强制校验一致。
+- **正式版文档整理**：全面更新 [`README.md`](./README.md)、[`docs/architecture.md`](./docs/architecture.md) 与 [`AGENTS.md`](./AGENTS.md)，移除早期草案占位章节。
+- **回归验证**：全部 19/19 单元测试通过，`orca plugin validate` / `check` / `inspect` / `release-entry` 全通过。
 
 ---
 
