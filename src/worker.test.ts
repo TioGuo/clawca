@@ -2177,3 +2177,26 @@ test('chat waits for the acknowledged run and matching session on both socket pa
     }
   }
 })
+
+test('concurrent approval queue operations preserve independent commands', async () => {
+  const { queuePendingGodCommands, readPendingActions, takePendingAction, clearPendingActions } = await import('./team-runtime')
+  let api!: OrcaWorkerApi
+  const worker = await mountWorker({ default(orca) { api = orca } }, {
+    host: mockHost({ settings: { serverUrl: 'https://queue.test', godMode: 'approve', sessionKey: 'one' } })
+  })
+  try {
+    await Promise.all(['one', 'two'].map(key =>
+      queuePendingGodCommands(api, [{ action: 'list_projects' }], key)))
+    assert.deepEqual((await readPendingActions(api)).map(item => item.sessionKey), ['one', 'two'])
+    const [first, second] = await readPendingActions(api)
+    assert.equal(await takePendingAction(api, second.id), undefined)
+    const claimed = await Promise.all([takePendingAction(api, first.id), takePendingAction(api, first.id),
+      queuePendingGodCommands(api, [{ action: 'list_agents' }], 'three')])
+    assert.equal(claimed.slice(0, 2).filter(Boolean).length, 1)
+    assert.deepEqual((await readPendingActions(api)).map(item => item.sessionKey), ['two', 'three'])
+    await Promise.all([queuePendingGodCommands(api, [{ action: 'list_projects' }], 'four'), clearPendingActions(api)])
+    assert.deepEqual(await readPendingActions(api), [])
+  } finally {
+    await worker.deactivate()
+  }
+})

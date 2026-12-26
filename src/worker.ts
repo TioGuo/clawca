@@ -76,13 +76,13 @@ import {
   queuePendingGodCommands,
   readChatAgentLatestReply,
   readManagedAgents,
-  readPendingActions,
+  takePendingAction,
   readTeamState,
   readTerminalOutputById,
   resolveAgentKind,
   patchManagedAgent,
   sameGrant,
-  savePendingActions,
+  clearPendingActions,
   sendFollowUpToManagedAgent,
   unadoptManagedAgent
 } from './team-runtime'
@@ -648,7 +648,6 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     let historyRefreshPending = false
     let chatPollInFlight = false
     let teamEpoch = 0
-    const approving = new Set<string>()
     let nodeStatus: NodeConnectionStatus = 'disabled'
     let nodeDetail = '未启用 OpenClaw Node 远程直控（开启后可从手机/其他会话免弹窗直控本机 Orca）'
     let nodeEventsSentCount = 0
@@ -1650,7 +1649,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       teamEpoch++
       await orca.settings.set('godMode', asGodMode(mode))
       if (mode === 'off') {
-        await savePendingActions(orca, [])
+        await clearPendingActions(orca)
         nodeClient.disconnect(true)
         nodeStatus = 'disabled'
         nodeDetail = '已处于紧急停止状态，Node 远程直控已暂停'
@@ -1667,18 +1666,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     orca.panels.handle(
       'clawca.approveAction',
       async ({ actionId }: { actionId: string }, { signal }) => {
-        const pending = await readPendingActions(orca)
-        const target = pending.find((item) => item.id === actionId)
-        const current = await readTeamState(orca)
-        if (current.godMode !== 'approve' || approving.has(actionId) || !target || !current.pendingActions.some(item => item.id === actionId)) {
-          return await buildSnapshot()
-        }
-        approving.add(actionId)
-        try {
-          await savePendingActions(orca, pending.filter(item => item.id !== actionId))
-        } finally {
-          approving.delete(actionId)
-        }
+        const epoch = teamEpoch
+        const target = await takePendingAction(orca, actionId)
+        if (!target) return await buildSnapshot()
         broadcastSnapshot(orca, await buildSnapshot())
 
         let cmd: GodCommand | null = null
@@ -1687,7 +1677,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         } catch {
           cmd = null
         }
-        if (cmd && (await readTeamState(orca)).godMode === 'approve') {
+        const { view } = await readConfig(orca)
+        if (cmd && view.serverUrl === target.serverUrl && view.sessionKey === target.sessionKey &&
+            (await readTeamState(orca)).godMode === 'approve' && epoch === teamEpoch) {
           await executeCommandsAndReport([cmd], target.sessionKey, 0, signal)
         }
         return await buildSnapshot()
@@ -1695,11 +1687,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     )
 
     orca.panels.handle('clawca.rejectAction', async ({ actionId }: { actionId: string }) => {
-      const pending = await readPendingActions(orca)
-      await savePendingActions(
-        orca,
-        pending.filter((item) => item.id !== actionId)
-      )
+      await takePendingAction(orca, actionId)
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot

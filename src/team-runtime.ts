@@ -147,13 +147,25 @@ export async function readPendingActions(orca: OrcaWorkerApi): Promise<PendingGo
   return raw.filter(isPendingAction)
 }
 
-export async function savePendingActions(
-  orca: OrcaWorkerApi,
-  actions: PendingGodAction[]
-): Promise<PendingGodAction[]> {
-  const trimmed = actions.slice(-20)
-  await orca.storage.set(PENDING_ACTIONS_KEY, trimmed)
-  return trimmed
+const approvalQueue = createStorageQueue()
+
+export function clearPendingActions(orca: OrcaWorkerApi): Promise<void> {
+  return approvalQueue(orca, () => orca.storage.set(PENDING_ACTIONS_KEY, []))
+}
+
+// Claim once under the same lock as enqueue. Execute outside the lock.
+export function takePendingAction(orca: OrcaWorkerApi, id: string): Promise<PendingGodAction | undefined> {
+  return approvalQueue(orca, async () => {
+    const pending = await readPendingActions(orca)
+    const settings = await orca.settings.get()
+    if (asGodMode(settings.godMode) !== 'approve') return
+    const sessionKey = String(settings.sessionKey || '').trim() || 'agent:main:main'
+    const target = pending.find(item => item.id === id && item.serverUrl === currentServer(settings) &&
+      item.sessionKey === sessionKey)
+    if (!target) return
+    await orca.storage.set(PENDING_ACTIONS_KEY, pending.filter(item => item.id !== id))
+    return target
+  })
 }
 
 function currentServer(settings: { serverUrl?: unknown }): string {
@@ -182,19 +194,25 @@ export async function queuePendingGodCommands(
   commands: readonly GodCommand[],
   sessionKey: string
 ): Promise<PendingGodAction[]> {
-  const existing = await readPendingActions(orca)
-  const now = Date.now()
-  const serverUrl = currentServer(await orca.settings.get())
-  const added: PendingGodAction[] = commands.map((cmd) => ({
-    id: makeId('act'),
-    action: cmd.action,
-    summary: describeGodCommand(cmd),
-    commandJson: JSON.stringify(cmd),
-    serverUrl,
-    sessionKey,
-    createdAt: now
-  }))
-  return await savePendingActions(orca, [...existing, ...added])
+  return approvalQueue(orca, async () => {
+    const existing = await readPendingActions(orca)
+    const settings = await orca.settings.get()
+    if (asGodMode(settings.godMode) !== 'approve') return existing
+    const now = Date.now()
+    const serverUrl = currentServer(settings)
+    const added: PendingGodAction[] = commands.map(cmd => ({
+      id: makeId('act'),
+      action: cmd.action,
+      summary: describeGodCommand(cmd),
+      commandJson: JSON.stringify(cmd),
+      serverUrl,
+      sessionKey,
+      createdAt: now
+    }))
+    const next = [...existing, ...added].slice(-20)
+    await orca.storage.set(PENDING_ACTIONS_KEY, next)
+    return next
+  })
 }
 
 export async function readTerminalOutputById(
