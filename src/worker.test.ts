@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import type { HostResult } from 'orca/host'
 import type { OrcaCliAdapter, OrcaCliAgentInfo } from './orca-cli'
 import { sendOpenClawChat } from './openclaw-client'
 import { ORCA_NODE_COMMANDS } from './node-session'
@@ -1822,7 +1823,7 @@ test('Orca automation commands support CRUD and protect non-Clawca automations f
   const socketsByIndex = new Map<number, MockSocketHandle>()
   let nodeSocketIdx = -1
   const invokeResults = new Map<string, Record<string, unknown>>()
-  const store = [
+  const store: HostResult<'automation.list'>['automations'] = [
     {
       id: 'auto-user-1',
       name: '用户自建巡检',
@@ -1832,7 +1833,7 @@ test('Orca automation commands support CRUD and protect non-Clawca automations f
       projectId: 'proj-1',
       hostId: 'local',
       workspaceId: null,
-      workspaceMode: 'existing' as const,
+      workspaceMode: 'existing',
       schedule: '0 9 * * 1',
       timezone: 'Asia/Shanghai',
       enabled: true,
