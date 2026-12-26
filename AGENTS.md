@@ -94,6 +94,7 @@ Clawca/
 │   ├── protocol.ts           # Panel <-> Worker 强类型契约（含附件、上下文、长连接与军团状态）
 │   ├── setup-code.ts         # OpenClaw 设置码解码与 Ed25519 设备身份签名
 │   ├── gateway-session.ts    # 常驻 OpenClaw Gateway WebSocket 长连接与断线重连
+│   ├── node-session.ts       # OpenClaw 原生 role=node 持久连接与 node.invoke 路由
 │   ├── god-protocol.ts       # OpenClaw God 指挥指令解析与协议简报生成
 │   ├── orca-cli.ts           # 本机 Orca CLI 桥接（聊天/终端智能体列表、对话读取与消息发送）
 │   ├── team-runtime.ts       # Agent Team 注册表、接管/创建/追加任务/关闭智能体与按需订阅逻辑

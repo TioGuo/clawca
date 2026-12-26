@@ -7,7 +7,23 @@
 ## [Unreleased]
 
 ### Planned
-- 接入 OpenClaw 原生 `node` 角色实现离线/无弹窗手机端直控
+- 结合 OpenClaw Node 事件推送实现跨会话主动状态上报与自动化任务编排
+
+---
+
+## [0.10.0] - 2026-12-26
+
+### OpenClaw 原生 Node 远程直控
+- **原生 `role: "node"` 持久连接**（[`src/node-session.ts`](./src/node-session.ts)、[`src/worker.ts`](./src/worker.ts)）：
+  - 在后台 Worker 中以独立 Ed25519 设备身份（`client.id: "node-host"`、`mode: "node"`、`role: "node"`、`caps: ["orca"]`）连接云端 OpenClaw Gateway，即使关闭侧边栏面板也保持在线，支持指数退避自动重连。
+  - 注册受控 `orca.*` 命令面：`orca.status`、`orca.list_projects`、`orca.list_agents`、`orca.spawn_agent`、`orca.send_agent`、`orca.read_agent`、`orca.subscribe_agent`、`orca.unsubscribe_agent`、`orca.close_agent`，处理 `node.invoke.request` 并按标准 `node.invoke.result`（`payloadJSON` / `error`）回传。
+- **沿用军团安全边界与无弹窗策略**：
+  - 默认关闭（`nodeEnabled: false`），由用户显式开启；「紧急停止」立即断开 Node 长连接并拒绝调用。
+  - 只读命令在「审批执行」与「全自动 God」下均可直接响应；写操作在「审批执行」下自动入队本地审批并返回 `APPROVAL_REQUIRED`，在「全自动 God」下实现手机端/其他会话零弹窗直控。
+  - 严禁返回未授权接管的本机其他会话，且禁止远程关闭接管会话、拒绝未声明命令（如 `system.run`）。
+- **「军团」面板新增 Node 直控卡片与调用审计**（[`src/panel.html`](./src/panel.html)）：
+  - 支持一键启停、重连、单独粘贴设置码为 Node 配对、清除 Node 凭据、一键复制 `gateway.nodes.commands.allow` 白名单 JSON，并实时展示最近 5 条远程调用审计记录与底部状态栏 `Node` 在线标识。
+- **零新增权限**：仅新增 `nodeEnabled` 插件设置项，新增 2 组 Node 协议与安全边界回归测试（共 16/16 通过）。
 
 ---
 

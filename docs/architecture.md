@@ -7,9 +7,9 @@
 
 ---
 
-## 0. 已落地实现（`v0.9.0`）
+## 0. 已落地实现（`v0.10.0`）
 
-`v0.9.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
+`v0.10.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
 - **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
@@ -129,3 +129,11 @@ flowchart LR
 - **逐个授权接管**：仅面板侧 `clawca.discoverAgents` 可扫描本机智能体，OpenClaw 侧 `list_agents` 严禁返回未授权会话；用户逐个点击「授权接管」后记入当前 `(serverUrl, sessionKey)` 归属并标记 `adopted: true`。远程 `close_agent` 拒绝关闭接管会话，用户可随时「取消接管」而不影响原会话。
 - **追加任务（`send_agent`）**：聊天智能体经 `orca agent send` 排队发送（支持 `now: true` 即 `--now` 插队引导），终端智能体经 `terminal.sendText` 发送并回车。
 - **订阅回传与去重**：聊天智能体同时支持 `agent.status.changed`（按 `paneKey` / `sessionId` 匹配）与按需轻量轮询（仅存在已订阅聊天智能体且未紧急停止时启动），以时间戳与回复摘要双重去重后回传给 OpenClaw。
+
+## v0.10.0 的 OpenClaw 原生 Node 远程直控
+
+`src/node-session.ts` 在 Orca 后台 `trusted-worker` 中建立独立的 OpenClaw Gateway `role: "node"` 长连接（`client.id: "node-host"`、`mode: "node"`、`caps: ["orca"]`），与 `operator` 聊天通道解耦：
+
+- **独立设备身份与配对**：Node 角色使用独立的 Ed25519 密钥对（`openclaw.nodeDeviceIdentity`）与设备凭据（`openclaw.nodeDeviceToken`），支持复用 Gateway Token 或通过「Node 设置码」单独配对，并在面板提供 `gateway.nodes.commands.allow` 白名单一键复制。
+- **受控 `orca.*` 命令路由**：仅暴露 `orca.status`、`orca.list_projects`、`orca.list_agents`、`orca.spawn_agent`、`orca.send_agent`、`orca.read_agent`、`orca.subscribe_agent`、`orca.unsubscribe_agent`、`orca.close_agent`，拒绝任意未声明命令；收到 `node.invoke.request` 后校验 `godMode` 与会话归属，并通过 `node.invoke.result` 返回 `payloadJSON` 或结构化 `error`（`APPROVAL_REQUIRED` / `NODE_DISABLED` / `UNKNOWN_COMMAND` / `ACTION_FAILED`）。
+- **默认关闭与即时急停**：默认 `nodeEnabled: false`，开启「紧急停止」时立即断开 Node 长连接，并按服务器隔离记录最近远程调用审计日志。
