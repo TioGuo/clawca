@@ -11,6 +11,22 @@
 
 ---
 
+## [1.0.4] - 2026-12-27
+
+本版本未新增权限，从 `v1.0.2` 或 `v1.0.3` 升级无需重新配对。
+
+### 修复
+
+- 修复 Windows 上在「军团 → 接管本机 Orca 智能体」点击「扫描本机」（以及读取/追加聊天智能体）时报错 `Cannot find module '...\orca\agent'` 的问题：当 `ORCA_CLI_COMMAND` 未设置时，优先解析 Orca 安装目录下的 `resources\bin\orca.exe`（macOS/Linux 同理定位内置 CLI），避免 Windows 按当前工作目录优先命中 Electron 主程序 `Orca.exe` 并在继承 `ELECTRON_RUN_AS_NODE=1` 时将其当作 Node 执行；同时在拉起 Orca CLI 子进程时清除 `ELECTRON_RUN_AS_NODE`。
+
+### 验证
+
+- 新增 Windows 与 macOS 的 Orca CLI 路径解析单元测试，全部 31 项测试与 `orca plugin validate / check` 通过。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.0.3...v1.0.4)
+
+---
+
 ## [1.0.3] - 2026-12-27
 
 本版本未新增权限，从 `v1.0.2` 升级无需重新配对（从 `v1.0.1` 或更早版本升级仍需按 `v1.0.2` 说明重新配对）。
