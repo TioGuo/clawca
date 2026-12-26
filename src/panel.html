@@ -1379,6 +1379,18 @@
             <div id="discoverAgentsList" style="display: flex; flex-direction: column; gap: 8px"></div>
           </div>
 
+          <div class="card">
+            <div class="row-between">
+              <h2 class="card-title">定时自动化（Orca Automations）</h2>
+              <button id="btnRefreshAutomations" class="btn btn-xs" type="button">刷新</button>
+            </div>
+            <p class="card-desc">
+              支持 OpenClaw 通过对话或 Node 创建定时任务；远程指令仅允许修改/删除 Clawca 创建的自动化，保护你手动创建的任务。
+            </p>
+            <div id="automationsError" class="attach-error hidden"></div>
+            <div id="automationsList" style="display: flex; flex-direction: column; gap: 8px"></div>
+          </div>
+
           <div class="footer-note">Clawca by youtiaostudio · Where claws meet fins.</div>
         </div>
       </section>
@@ -1503,7 +1515,9 @@
             nodeDeviceIdShort: null,
             hasNodeDeviceToken: false,
             commands: [],
-            recentInvokes: []
+            recentInvokes: [],
+            eventsSentCount: 0,
+            lastEventSentAt: null
           }
         },
         tab: 'chat',
@@ -1512,6 +1526,11 @@
         loadingMore: false,
         syncingProtocol: false,
         nodeBusy: false,
+        loadingAutomations: false,
+        automationsSupported: true,
+        didLoadAutomations: false,
+        automations: [],
+        automationsError: '',
         discovering: false,
         discoveredAgents: [],
         discoverError: '',
@@ -1579,6 +1598,9 @@
         btnDiscoverAgents: $('btnDiscoverAgents'),
         discoverError: $('discoverError'),
         discoverAgentsList: $('discoverAgentsList'),
+        btnRefreshAutomations: $('btnRefreshAutomations'),
+        automationsError: $('automationsError'),
+        automationsList: $('automationsList'),
         sessionBar: $('sessionBar'),
         sessionSelect: $('sessionSelect'),
         btnSearchToggle: $('btnSearchToggle'),
@@ -1979,9 +2001,15 @@
         if (nextTab === 'chat') {
           scrollToBottom()
           setTimeout(() => els.draftInput.focus(), 0)
-        } else if (nextTab === 'team' && !state.didDiscoverAgents && state.snapshot.config.serverUrl) {
-          state.didDiscoverAgents = true
-          void discoverAgents()
+        } else if (nextTab === 'team') {
+          if (!state.didDiscoverAgents && state.snapshot.config.serverUrl) {
+            state.didDiscoverAgents = true
+            void discoverAgents()
+          }
+          if (!state.didLoadAutomations) {
+            state.didLoadAutomations = true
+            void loadAutomations()
+          }
         }
       }
 
@@ -2560,6 +2588,95 @@
 
         renderDiscoverList(agents)
         renderNode()
+        renderAutomations()
+      }
+
+      function renderAutomations() {
+        const list = Array.isArray(state.automations) ? state.automations : []
+        els.btnRefreshAutomations.disabled = state.loadingAutomations
+        els.btnRefreshAutomations.textContent = state.loadingAutomations ? '刷新中...' : '刷新'
+        els.automationsError.classList.toggle('hidden', !state.automationsError)
+        els.automationsError.textContent = state.automationsError
+        els.automationsList.innerHTML = ''
+
+        if (!state.automationsSupported) {
+          els.automationsList.innerHTML =
+            '<div class="agent-meta">当前 Orca 版本不支持定时自动化 API（需 Host API 1.8+）。</div>'
+          return
+        }
+        if (list.length === 0) {
+          els.automationsList.innerHTML = state.didLoadAutomations
+            ? '<div class="agent-meta">暂无定时自动化任务。可直接在对话或通过 OpenClaw Node 创建。</div>'
+            : '<div class="agent-meta">点击右上角「刷新」加载本机 Orca 定时自动化列表。</div>'
+          return
+        }
+
+        for (const item of list) {
+          const card = document.createElement('div')
+          card.className = 'agent-card'
+
+          const top = document.createElement('div')
+          top.className = 'row-between'
+          const left = document.createElement('div')
+          left.className = 'row'
+          const name = document.createElement('strong')
+          name.textContent = item.name
+          const agentTag = document.createElement('span')
+          agentTag.className = 'agent-tag'
+          agentTag.textContent = item.agent
+          left.appendChild(name)
+          left.appendChild(agentTag)
+          if (item.createdByThisPlugin) {
+            const ownTag = document.createElement('span')
+            ownTag.className = 'agent-tag adopted'
+            ownTag.textContent = 'Clawca'
+            left.appendChild(ownTag)
+          }
+          const st = document.createElement('span')
+          st.className = `status-pill ${item.enabled ? 'connected' : ''}`
+          st.textContent = item.enabled ? '已启用' : '已暂停'
+          left.appendChild(st)
+          top.appendChild(left)
+
+          const actions = document.createElement('div')
+          actions.className = 'row'
+          const toggleBtn = document.createElement('button')
+          toggleBtn.className = 'btn btn-xs'
+          toggleBtn.type = 'button'
+          toggleBtn.textContent = item.enabled ? '暂停' : '启用'
+          toggleBtn.addEventListener('click', () =>
+            void toggleAutomation(item.id, !item.enabled, toggleBtn)
+          )
+          actions.appendChild(toggleBtn)
+
+          if (item.createdByThisPlugin) {
+            const delBtn = document.createElement('button')
+            delBtn.className = 'btn btn-danger btn-xs'
+            delBtn.type = 'button'
+            delBtn.textContent = '删除'
+            delBtn.addEventListener('click', () => void deleteAutomation(item.id, delBtn))
+            actions.appendChild(delBtn)
+          }
+          top.appendChild(actions)
+          card.appendChild(top)
+
+          const meta = document.createElement('div')
+          meta.className = 'agent-meta'
+          const nextStr = item.nextRunAt
+            ? `下次：${new Date(item.nextRunAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+            : null
+          meta.textContent = [item.schedule || '手动', item.timezone, nextStr].filter(Boolean).join(' · ')
+          card.appendChild(meta)
+
+          if (item.promptPreview) {
+            const p = document.createElement('div')
+            p.className = 'agent-prompt'
+            p.textContent = item.promptPreview
+            card.appendChild(p)
+          }
+
+          els.automationsList.appendChild(card)
+        }
       }
 
       function renderNode() {
@@ -2613,6 +2730,12 @@
         const deviceParts = []
         if (node.nodeDeviceIdShort) deviceParts.push(`Node 设备 ID：${node.nodeDeviceIdShort}`)
         if (node.hasNodeDeviceToken) deviceParts.push('已保存 Node 设备凭据')
+        if (node.eventsSentCount > 0) {
+          const lastStr = node.lastEventSentAt
+            ? `（最近 ${new Date(node.lastEventSentAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}）`
+            : ''
+          deviceParts.push(`已主动推送事件 ${node.eventsSentCount} 次${lastStr}`)
+        }
         els.nodeDeviceMeta.textContent =
           deviceParts.length > 0 ? deviceParts.join(' · ') : '尚未生成 Node 设备身份（首次启用或配对时自动创建）'
 
@@ -3339,6 +3462,56 @@
         }
       }
 
+      async function loadAutomations() {
+        if (state.loadingAutomations) return
+        state.loadingAutomations = true
+        state.automationsError = ''
+        state.didLoadAutomations = true
+        renderAutomations()
+        try {
+          const res = await orca.plugin.request('clawca.listAutomations')
+          state.automations = Array.isArray(res?.automations) ? res.automations : []
+          state.automationsSupported = res?.supported !== false
+        } catch (err) {
+          state.automationsError = err instanceof Error ? err.message : String(err)
+        } finally {
+          state.loadingAutomations = false
+          renderAutomations()
+        }
+      }
+
+      async function toggleAutomation(automationId, enabled, btn) {
+        if (btn) btn.disabled = true
+        state.automationsError = ''
+        try {
+          const res = await orca.plugin.request('clawca.toggleAutomation', { automationId, enabled })
+          if (Array.isArray(res?.automations)) state.automations = res.automations
+          if (!res?.ok) {
+            state.automationsError = res?.reason ? `未修改（${res.reason}）` : '未能修改该自动化状态'
+          }
+        } catch (err) {
+          state.automationsError = err instanceof Error ? err.message : String(err)
+        } finally {
+          renderAutomations()
+        }
+      }
+
+      async function deleteAutomation(automationId, btn) {
+        if (btn) btn.disabled = true
+        state.automationsError = ''
+        try {
+          const res = await orca.plugin.request('clawca.deleteAutomation', { automationId })
+          if (Array.isArray(res?.automations)) state.automations = res.automations
+          if (!res?.ok) {
+            state.automationsError = res?.reason ? `未删除（${res.reason}）` : '未能删除该自动化'
+          }
+        } catch (err) {
+          state.automationsError = err instanceof Error ? err.message : String(err)
+        } finally {
+          renderAutomations()
+        }
+      }
+
       // Event bindings
       els.tabChat.addEventListener('click', () => setTab('chat'))
       els.tabTeam.addEventListener('click', () => setTab('team'))
@@ -3348,6 +3521,7 @@
       els.modeAuto.addEventListener('click', () => void setGodMode('auto'))
       els.btnSyncProtocol.addEventListener('click', () => void syncTeamProtocol())
       els.btnDiscoverAgents.addEventListener('click', () => void discoverAgents())
+      els.btnRefreshAutomations.addEventListener('click', () => void loadAutomations())
       els.btnNodeToggle.addEventListener('click', () => void toggleNodeEnabled())
       els.btnNodeReconnect.addEventListener('click', () => void reconnectNode())
       els.btnPairNodeCode.addEventListener('click', () => void pairNodeWithSetupCode())
@@ -3357,7 +3531,7 @@
         const cmds =
           (state.snapshot.node && Array.isArray(state.snapshot.node.commands) && state.snapshot.node.commands.length > 0)
             ? state.snapshot.node.commands
-            : ['orca.status', 'orca.list_projects', 'orca.list_agents', 'orca.spawn_agent', 'orca.send_agent', 'orca.read_agent', 'orca.subscribe_agent', 'orca.unsubscribe_agent', 'orca.close_agent']
+            : ['orca.status', 'orca.list_projects', 'orca.list_agents', 'orca.spawn_agent', 'orca.send_agent', 'orca.read_agent', 'orca.subscribe_agent', 'orca.unsubscribe_agent', 'orca.close_agent', 'orca.list_automations', 'orca.create_automation', 'orca.update_automation', 'orca.delete_automation']
         void copyText(JSON.stringify({ gateway: { nodes: { commands: { allow: cmds } } } }, null, 2), els.btnCopyNodeAllow)
       })
       els.btnPing.addEventListener('click', () => void testConnection())
