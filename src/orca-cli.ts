@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import { promisify } from 'node:util'
 import type { ManagedAgentState } from './protocol'
 
@@ -77,18 +79,72 @@ function asOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
-function resolveOrcaCommand(): string {
-  const envCmd = process.env.ORCA_CLI_COMMAND?.trim()
-  return envCmd || 'orca'
+export function resolveOrcaCommand(options?: {
+  env?: NodeJS.ProcessEnv
+  execPath?: string
+  platform?: NodeJS.Platform
+  existsSync?: (filePath: string) => boolean
+}): string {
+  const env = options?.env ?? process.env
+  const envCmd = env.ORCA_CLI_COMMAND?.trim()
+  if (envCmd) return envCmd
+
+  const platform = options?.platform ?? process.platform
+  const execPath = options?.execPath ?? process.execPath
+  const existsSync = options?.existsSync ?? fs.existsSync
+  const pathLib = platform === 'win32' ? path.win32 : path.posix
+
+  if (platform === 'win32') {
+    const candidates: string[] = []
+    if (execPath) {
+      candidates.push(pathLib.join(pathLib.dirname(execPath), 'resources', 'bin', 'orca.exe'))
+    }
+    const rawPath = env.PATH || env.Path || ''
+    for (const rawDir of rawPath.split(';')) {
+      const dir = rawDir.trim().replace(/^"(.*)"$/, '$1')
+      if (!dir) continue
+      const bundledInDir = pathLib.join(dir, 'resources', 'bin', 'orca.exe')
+      if (existsSync(bundledInDir)) {
+        candidates.push(bundledInDir)
+        continue
+      }
+      candidates.push(pathLib.join(dir, 'orca.exe'))
+    }
+    const localAppData = env.LOCALAPPDATA?.trim()
+    if (localAppData) {
+      candidates.push(pathLib.join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe'))
+    }
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate
+    }
+    return 'orca'
+  }
+
+  if (execPath) {
+    if (platform === 'darwin') {
+      const appContents = execPath.match(/^(.*\.app\/Contents)\//i)?.[1]
+      if (appContents) {
+        const bundledMac = pathLib.join(appContents, 'Resources', 'bin', 'orca')
+        if (existsSync(bundledMac)) return bundledMac
+      }
+    }
+    const bundledSibling = pathLib.join(pathLib.dirname(execPath), 'resources', 'bin', 'orca')
+    if (existsSync(bundledSibling)) return bundledSibling
+  }
+
+  return 'orca'
 }
 
 async function runOrcaJson(args: string[], timeoutMs = 15_000): Promise<Record<string, unknown>> {
   const command = resolveOrcaCommand()
+  const childEnv = { ...process.env }
+  delete childEnv.ELECTRON_RUN_AS_NODE
   try {
     const { stdout } = await execFileAsync(command, [...args, '--json', '--environment', 'local'], {
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true
+      windowsHide: true,
+      env: childEnv
     })
     const parsed = JSON.parse(String(stdout || '{}')) as Record<string, unknown>
     if (parsed.ok === false) {

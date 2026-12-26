@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { HostResult } from 'orca/host'
-import type { OrcaCliAdapter, OrcaCliAgentInfo } from './orca-cli'
+import { resolveOrcaCommand, type OrcaCliAdapter, type OrcaCliAgentInfo } from './orca-cli'
 import { sendOpenClawChat } from './openclaw-client'
 import { ORCA_NODE_COMMANDS } from './node-session'
 import { CLAWCA_VERSION } from './protocol'
@@ -2351,4 +2351,56 @@ test('pagination returns all 600 messages in order instead of skipping pages at 
   } finally {
     await worker.deactivate()
   }
+})
+
+test('resolveOrcaCommand prefers bundled CLI over Electron Orca.exe on Windows', () => {
+  const cliPath = 'C:\\Users\\Demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+  const guiPath = 'C:\\Users\\Demo\\AppData\\Local\\Programs\\orca\\Orca.exe'
+  const existing = new Set([cliPath.toLowerCase(), guiPath.toLowerCase()])
+  const existsSync = (p: string) => existing.has(p.toLowerCase())
+
+  // Explicit env var wins.
+  assert.equal(
+    resolveOrcaCommand({
+      env: { ORCA_CLI_COMMAND: 'C:\\custom\\orca.exe' },
+      execPath: guiPath,
+      platform: 'win32',
+      existsSync
+    }),
+    'C:\\custom\\orca.exe'
+  )
+
+  // Trusted-worker hosted by Orca.exe resolves resources\bin\orca.exe instead of bare "orca" (which hits cwd\Orca.exe).
+  assert.equal(
+    resolveOrcaCommand({
+      env: { PATH: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\orca' },
+      execPath: guiPath,
+      platform: 'win32',
+      existsSync
+    }),
+    cliPath
+  )
+
+  // PATH containing the Orca install root redirects to resources\bin\orca.exe instead of Orca.exe.
+  assert.equal(
+    resolveOrcaCommand({
+      env: { PATH: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\orca' },
+      execPath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      existsSync
+    }),
+    cliPath
+  )
+
+  // macOS app bundle resolves Contents/Resources/bin/orca.
+  const macCli = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  assert.equal(
+    resolveOrcaCommand({
+      env: {},
+      execPath: '/Applications/Orca.app/Contents/MacOS/Orca',
+      platform: 'darwin',
+      existsSync: (p) => p === macCli
+    }),
+    macCli
+  )
 })
