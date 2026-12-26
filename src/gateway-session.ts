@@ -1,3 +1,4 @@
+import { CLAWCA_VERSION } from './protocol'
 import {
   buildDeviceAuthPayload,
   signDeviceAuthPayload,
@@ -435,7 +436,7 @@ export class PersistentGatewayClient {
             client: {
               id: CLAWCA_CLIENT_ID,
               displayName: 'Clawca (Orca)',
-              version: '0.4.0',
+              version: CLAWCA_VERSION,
               platform: 'node',
               mode: CLAWCA_CLIENT_MODE
             },

@@ -1,4 +1,5 @@
 import type { GatewayFrame } from './gateway-session'
+import { CLAWCA_VERSION } from './protocol'
 import {
   buildDeviceAuthPayload,
   signDeviceAuthPayload,
@@ -456,7 +457,7 @@ export class OpenClawNodeClient {
             client: {
               id: NODE_CLIENT_ID,
               displayName: cfg.displayName || 'Clawca Node (Orca)',
-              version: cfg.version || '0.10.0',
+              version: cfg.version || CLAWCA_VERSION,
               platform: typeof process !== 'undefined' && process.platform ? process.platform : 'node',
               mode: NODE_CLIENT_MODE
             },

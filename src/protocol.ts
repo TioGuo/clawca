@@ -1,5 +1,7 @@
 // Shared panel <-> worker contract and domain types for Clawca.
 
+export const CLAWCA_VERSION = '1.0.0'
+
 export type OpenClawProtocol = 'auto' | 'gateway-ws' | 'openai-http'
 export type ActiveProtocol = 'gateway-ws' | 'openai-http' | null
 export type GodMode = 'off' | 'approve' | 'auto'
@@ -264,6 +266,7 @@ declare module 'orca' {
       input: { automationId: string }
       output: { ok: boolean; reason?: string; automations: OrcaAutomationSummary[] }
     }
+    'clawca.exportSkill': { output: { fileName: string; content: string } }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {

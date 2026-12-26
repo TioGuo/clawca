@@ -3,12 +3,13 @@ import {
   type GatewayFrame,
   type PersistentGatewayClient
 } from './gateway-session'
-import type {
-  ChatAttachmentInput,
-  ChatAttachmentMeta,
-  ChatMessage,
-  OpenClawProtocol,
-  OpenClawSessionSummary
+import {
+  CLAWCA_VERSION,
+  type ChatAttachmentInput,
+  type ChatAttachmentMeta,
+  type ChatMessage,
+  type OpenClawProtocol,
+  type OpenClawSessionSummary
 } from './protocol'
 import {
   buildDeviceAuthPayload,
@@ -438,7 +439,7 @@ async function runEphemeralGatewaySession<T>(
           client: {
             id: CLAWCA_CLIENT_ID,
             displayName: 'Clawca (Orca)',
-            version: '0.4.0',
+            version: CLAWCA_VERSION,
             platform: 'node',
             mode: CLAWCA_CLIENT_MODE
           },
