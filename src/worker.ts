@@ -283,8 +283,13 @@ async function appendNodeInvoke(
   return next
 }
 
-async function readDeviceScopes(orca: OrcaWorkerApi): Promise<string[] | null> {
-  const raw = await orca.storage.get(DEVICE_SCOPES_STORAGE_KEY)
+// No fallback to unscoped secrets: the settings URL may already have changed offline.
+function authKey(key: string, serverUrl: string): string {
+  return key + '.' + createHash('sha256').update(serverUrl.trim()).digest('hex')
+}
+
+async function readDeviceScopes(orca: OrcaWorkerApi, serverUrl: string): Promise<string[] | null> {
+  const raw = await orca.storage.get(authKey(DEVICE_SCOPES_STORAGE_KEY, serverUrl))
   if (!Array.isArray(raw)) return null
   const scopes = raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
   return scopes.length > 0 ? scopes : null
@@ -292,14 +297,15 @@ async function readDeviceScopes(orca: OrcaWorkerApi): Promise<string[] | null> {
 
 async function persistIssuedDeviceAuth(
   orca: OrcaWorkerApi,
+  serverUrl: string,
   issuedDeviceToken?: string,
   issuedScopes?: string[]
 ): Promise<void> {
   if (issuedDeviceToken) {
-    await orca.secrets.set(DEVICE_TOKEN_SECRET_KEY, issuedDeviceToken)
+    await orca.secrets.set(authKey(DEVICE_TOKEN_SECRET_KEY, serverUrl), issuedDeviceToken)
   }
   if (issuedScopes && issuedScopes.length > 0) {
-    await orca.storage.set(DEVICE_SCOPES_STORAGE_KEY, issuedScopes)
+    await orca.storage.set(authKey(DEVICE_SCOPES_STORAGE_KEY, serverUrl), issuedScopes)
   }
 }
 
@@ -310,14 +316,14 @@ async function readConfig(orca: OrcaWorkerApi): Promise<{
   deviceScopes: string[] | null
   deviceIdentity: DeviceIdentity | null
 }> {
-  const [all, token, deviceToken, deviceScopes, deviceIdentity] = await Promise.all([
-    orca.settings.get(),
-    orca.secrets.get(TOKEN_SECRET_KEY),
-    orca.secrets.get(DEVICE_TOKEN_SECRET_KEY),
-    readDeviceScopes(orca),
+  const all = await orca.settings.get()
+  const serverUrl = asString(all.serverUrl, '').trim()
+  const [token, deviceToken, deviceScopes, deviceIdentity] = await Promise.all([
+    orca.secrets.get(authKey(TOKEN_SECRET_KEY, serverUrl)),
+    orca.secrets.get(authKey(DEVICE_TOKEN_SECRET_KEY, serverUrl)),
+    readDeviceScopes(orca, serverUrl),
     readDeviceIdentity(orca)
   ])
-  const serverUrl = asString(all.serverUrl, '').trim()
   const protocol = asProtocol(all.protocol)
   const sessionKey = asString(all.sessionKey, 'agent:main:main').trim() || 'agent:main:main'
   const model = asString(all.model, 'openclaw:main').trim() || 'openclaw:main'
@@ -651,12 +657,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       (await orca.settings.get()).godMode !== 'off' && epoch === teamEpoch
 
     const readNodeState = async (): Promise<NodeState> => {
-      const [settings, nodeIdentity, nodeDeviceToken] = await Promise.all([
-        orca.settings.get(),
-        readNodeDeviceIdentity(orca),
-        orca.secrets.get(NODE_DEVICE_TOKEN_SECRET_KEY)
-      ])
+      const settings = await orca.settings.get()
       const serverUrl = asString(settings.serverUrl, '').trim()
+      const [nodeIdentity, nodeDeviceToken] = await Promise.all([
+        readNodeDeviceIdentity(orca),
+        orca.secrets.get(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, serverUrl))
+      ])
       const enabled = Boolean(settings.nodeEnabled)
       const godMode = asGodMode(settings.godMode)
       const recentInvokes = await readNodeInvokes(orca, serverUrl)
@@ -797,9 +803,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     const nodeClient = new OpenClawNodeClient(
       {
-        onHello: (info) => {
+        onHello: (info, serverUrl) => {
           if (info.issuedDeviceToken) {
-            void orca.secrets.set(NODE_DEVICE_TOKEN_SECRET_KEY, info.issuedDeviceToken)
+            void orca.secrets.set(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, serverUrl), info.issuedDeviceToken)
           }
           void (async () => {
             const team = await readTeamState(orca)
@@ -835,12 +841,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     activeNodeForDeactivate?.dispose()
     activeNodeForDeactivate = nodeClient
 
+    let nodeSyncGeneration = 0
     const syncNodeConnection = async (): Promise<void> => {
-      const [settings, { view, token }, nodeDeviceToken] = await Promise.all([
-        orca.settings.get(),
-        readConfig(orca),
-        orca.secrets.get(NODE_DEVICE_TOKEN_SECRET_KEY)
-      ])
+      const generation = ++nodeSyncGeneration
+      const [settings, { view, token }] = await Promise.all([orca.settings.get(), readConfig(orca)])
+      const nodeDeviceToken = await orca.secrets.get(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, view.serverUrl))
+      if (generation !== nodeSyncGeneration || asString(settings.serverUrl, '').trim() !== view.serverUrl) return
       const enabled = Boolean(settings.nodeEnabled)
       const godMode = asGodMode(settings.godMode)
 
@@ -861,8 +867,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
 
       const deviceIdentity = await getOrCreateNodeDeviceIdentity(orca)
+      if (generation !== nodeSyncGeneration) return
       try {
         await nodeClient.ensureConnected({
+          serverUrl: view.serverUrl,
           wsUrl: deriveWsUrl(view.serverUrl),
           token,
           deviceToken: nodeDeviceToken,
@@ -876,8 +884,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     const gateway = new PersistentGatewayClient(
       {
-        onHello: (info) => {
-          void persistIssuedDeviceAuth(orca, info.issuedDeviceToken, info.issuedScopes)
+        onHello: (info, serverUrl) => {
+          void persistIssuedDeviceAuth(orca, serverUrl, info.issuedDeviceToken, info.issuedScopes)
         },
         onStatus: (state, detail) => {
           void readConfig(orca).then(async ({ view }) => {
@@ -1056,7 +1064,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
       try {
         const listed = await listOpenClawSessions(options, 30)
-        await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
+        await persistIssuedDeviceAuth(orca, view.serverUrl, listed.issuedDeviceToken, listed.issuedScopes)
         await saveSessions(orca, view, listed.sessions)
       } catch {
         // Some gateway setups restrict sessions.list; still attempt chat.history.
@@ -1064,7 +1072,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
       try {
         const history = await loadOpenClawHistory(options, activeKey, HISTORY_PAGE_SIZE, 0)
-        await persistIssuedDeviceAuth(orca, history.issuedDeviceToken, history.issuedScopes)
+        await persistIssuedDeviceAuth(orca, view.serverUrl, history.issuedDeviceToken, history.issuedScopes)
         const messages = await saveMessages(orca, scope, history.messages)
         await saveHistoryMeta(orca, scope, {
           hasMore: history.hasMore,
@@ -1102,7 +1110,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
       try {
         const result = await pingOpenClaw(options)
-        await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+        await persistIssuedDeviceAuth(orca, view.serverUrl, result.issuedDeviceToken, result.issuedScopes)
         const next: ConnectionState = {
           status: 'connected',
           activeProtocol: result.protocol,
@@ -1147,12 +1155,6 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         if (previous.view.serverUrl !== patch.serverUrl.trim()) {
           teamEpoch++
           nodeClient.disconnect(true)
-          await Promise.all([
-            orca.secrets.delete(TOKEN_SECRET_KEY),
-            orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
-            orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY),
-            orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
-          ])
         }
         await orca.settings.set('serverUrl', patch.serverUrl.trim())
       }
@@ -1169,7 +1171,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         await orca.settings.set('timeoutSeconds', asTimeoutSeconds(patch.timeoutSeconds))
       }
       if (typeof patch.token === 'string' && patch.token.trim().length > 0) {
-        await orca.secrets.set(TOKEN_SECRET_KEY, patch.token.trim())
+        const destination = patch.serverUrl?.trim() ?? previous.view.serverUrl
+        if (!destination) throw new Error('保存 Token 前请填写服务器地址')
+        await orca.secrets.set(authKey(TOKEN_SECRET_KEY, destination), patch.token.trim())
       }
 
       const { view } = await readConfig(orca)
@@ -1232,16 +1236,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           })
 
           teamEpoch++
-          if (currentView.serverUrl !== candidateUrl) {
-            nodeClient.disconnect(true)
-            await orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY)
-          }
-          await orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY)
-          await orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY)
+          if (currentView.serverUrl !== candidateUrl) nodeClient.disconnect(true)
+          await orca.secrets.delete(authKey(DEVICE_TOKEN_SECRET_KEY, candidateUrl))
+          await orca.storage.delete(authKey(DEVICE_SCOPES_STORAGE_KEY, candidateUrl))
+          await orca.secrets.delete(authKey(TOKEN_SECRET_KEY, candidateUrl))
+          await persistIssuedDeviceAuth(orca, candidateUrl, result.issuedDeviceToken, result.issuedScopes)
           await orca.settings.set('serverUrl', candidateUrl)
           await orca.settings.set('protocol', 'gateway-ws')
-          await orca.secrets.delete(TOKEN_SECRET_KEY)
-          await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
 
           const next: ConnectionState = {
             status: 'connected',
@@ -1282,9 +1283,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       gateway.disconnect(true)
       const { view } = await readConfig(orca)
       await Promise.all([
-        orca.secrets.delete(TOKEN_SECRET_KEY),
-        orca.secrets.delete(DEVICE_TOKEN_SECRET_KEY),
-        orca.storage.delete(DEVICE_SCOPES_STORAGE_KEY),
+        orca.secrets.delete(authKey(TOKEN_SECRET_KEY, view.serverUrl)),
+        orca.secrets.delete(authKey(DEVICE_TOKEN_SECRET_KEY, view.serverUrl)),
+        orca.storage.delete(authKey(DEVICE_SCOPES_STORAGE_KEY, view.serverUrl)),
         orca.storage.delete(scopedKey(SESSIONS_KEY, view))
       ])
       await saveConnection(orca, defaultConnection(view.serverUrl))
@@ -1303,7 +1304,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         return await buildSnapshot()
       }
       const listed = await listOpenClawSessions(options, 30)
-      await persistIssuedDeviceAuth(orca, listed.issuedDeviceToken, listed.issuedScopes)
+      await persistIssuedDeviceAuth(orca, view.serverUrl, listed.issuedDeviceToken, listed.issuedScopes)
       await saveSessions(orca, view, listed.sessions)
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
@@ -1365,7 +1366,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
       const existing = await readMessages(orca, view)
       const page = await loadOpenClawHistory(options, view.sessionKey, HISTORY_PAGE_SIZE, meta.nextOffset)
-      await persistIssuedDeviceAuth(orca, page.issuedDeviceToken, page.issuedScopes)
+      await persistIssuedDeviceAuth(orca, view.serverUrl, page.issuedDeviceToken, page.issuedScopes)
       const seenIds = new Set(existing.map((m) => m.id))
       const older = page.messages.filter((m) => !seenIds.has(m.id))
       await saveMessages(orca, view, [...older, ...existing])
@@ -1411,7 +1412,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
           }
         })
-        await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+        await persistIssuedDeviceAuth(orca, view.serverUrl, result.issuedDeviceToken, result.issuedScopes)
 
         const latestMessages = await readMessages(orca, sessionOptions)
         const assistantMessage: ChatMessage = {
@@ -1829,10 +1830,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         nodeClient.disconnect(true)
         let lastError: unknown = null
         for (const candidateUrl of candidates) {
+          if (view.serverUrl && deriveWsUrl(candidateUrl) !== deriveWsUrl(view.serverUrl)) continue
+          const serverUrl = view.serverUrl || candidateUrl
           try {
             const info = await nodeClient.ensureConnected(
               {
-                wsUrl: deriveWsUrl(candidateUrl),
+                serverUrl, wsUrl: deriveWsUrl(candidateUrl),
                 bootstrapToken: decoded.bootstrapToken,
                 deviceIdentity,
                 timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
@@ -1840,7 +1843,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               signal
             )
             if (info.issuedDeviceToken) {
-              await orca.secrets.set(NODE_DEVICE_TOKEN_SECRET_KEY, info.issuedDeviceToken)
+              await orca.secrets.set(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, serverUrl), info.issuedDeviceToken)
             }
             if (!view.serverUrl) {
               await orca.settings.set('serverUrl', candidateUrl)
@@ -1852,10 +1855,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               ? `Node 设置码配对成功（${candidateUrl}，${info.latencyMs}ms），设备凭据已加密保存`
               : `Node 已连接（${candidateUrl}，${info.latencyMs}ms）`
             if (info.issuedDeviceToken) {
-              nodeClient.disconnect(false)
+              // ensureConnected replaces the bootstrap socket or joins the settings-triggered reconnect.
               await nodeClient.ensureConnected(
                 {
-                  wsUrl: deriveWsUrl(candidateUrl),
+                  serverUrl, wsUrl: deriveWsUrl(candidateUrl),
                   deviceToken: info.issuedDeviceToken,
                   deviceIdentity,
                   timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
@@ -1882,7 +1885,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
     orca.panels.handle('clawca.clearNodeToken', async () => {
       nodeClient.disconnect(true)
-      await orca.secrets.delete(NODE_DEVICE_TOKEN_SECRET_KEY)
+      const { view } = await readConfig(orca)
+      await orca.secrets.delete(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, view.serverUrl))
       nodeStatus = 'disconnected'
       nodeDetail = '已清除 Node 设备凭据'
       const snapshot = await buildSnapshot()
@@ -2083,7 +2087,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             }
           })
 
-          await persistIssuedDeviceAuth(orca, result.issuedDeviceToken, result.issuedScopes)
+          await persistIssuedDeviceAuth(orca, view.serverUrl, result.issuedDeviceToken, result.issuedScopes)
 
           const assistantMessage: ChatMessage = {
             id: replyId,
@@ -2198,7 +2202,14 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return state.detail
     })
 
-    orca.settings.onDidChange(() => {
+    orca.settings.onDidChange(({ key }) => {
+      if (key === 'serverUrl') {
+        teamEpoch++
+        gateway.disconnect(true)
+        nodeClient.disconnect(true)
+        recentRuns.clear()
+        externalStreams.clear()
+      }
       void refreshChatWatcher()
       void syncNodeConnection()
       void buildSnapshot().then((snapshot) => {

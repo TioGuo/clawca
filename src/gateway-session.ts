@@ -6,6 +6,7 @@ import {
 } from './setup-code'
 
 export interface GatewayConnectionConfig {
+  serverUrl: string
   wsUrl: string
   token?: string | null
   bootstrapToken?: string | null
@@ -33,7 +34,7 @@ export interface GatewayHelloInfo {
 
 export interface PersistentGatewayCallbacks {
   onStatus?: (state: 'connecting' | 'connected' | 'disconnected', detail?: string) => void
-  onHello?: (info: GatewayHelloInfo) => void
+  onHello?: (info: GatewayHelloInfo, serverUrl: string) => void
   onEvent?: (frame: GatewayFrame) => void
 }
 
@@ -86,6 +87,7 @@ function extractIssuedAuth(helloPayload: Record<string, unknown> | undefined): {
 
 export function configSignature(cfg: GatewayConnectionConfig): string {
   return JSON.stringify([
+    cfg.serverUrl,
     cfg.wsUrl,
     cfg.token ?? '',
     cfg.bootstrapToken ?? '',
@@ -156,9 +158,10 @@ export class PersistentGatewayClient {
 
     if (!this.connectPromise) {
       this.clearReconnectTimer()
-      this.connectPromise = this.openAndHandshake(cfg).finally(() => {
-        this.connectPromise = null
+      const connecting = this.openAndHandshake(cfg).finally(() => {
+        if (this.connectPromise === connecting) this.connectPromise = null
       })
+      this.connectPromise = connecting
     }
 
     if (!signal) {
@@ -261,6 +264,7 @@ export class PersistentGatewayClient {
     this.lastHello = null
     this.rejectAllPending(new Error('Gateway 连接已断开'))
 
+    this.connectPromise = null
     const oldWs = this.ws
     this.ws = null
     if (oldWs) {
@@ -341,6 +345,10 @@ export class PersistentGatewayClient {
         if (handshakeSettled) return
         handshakeSettled = true
         clearTimers()
+        if (this.ws !== ws) {
+          reject(err)
+          return
+        }
         if (authFailure) {
           this.stopReconnect = true
         }
@@ -462,6 +470,7 @@ export class PersistentGatewayClient {
       })
 
       ws.addEventListener('message', (event) => {
+        if (this.ws !== ws) return
         const raw = typeof event.data === 'string' ? event.data : String(event.data ?? '')
         let frame: GatewayFrame
         try {
@@ -494,7 +503,7 @@ export class PersistentGatewayClient {
                 ...issued
               }
               this.lastHello = info
-              this.callbacks.onHello?.(info)
+              this.callbacks.onHello?.(info, cfg.serverUrl)
               this.callbacks.onStatus?.('connected')
               resolve(info)
             } else {

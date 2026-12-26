@@ -278,6 +278,7 @@ function formatErrorMessage(err: unknown): string {
 
 export function buildGatewayConfig(options: OpenClawClientOptions): GatewayConnectionConfig {
   return {
+    serverUrl: options.serverUrl,
     wsUrl: deriveWsUrl(options.serverUrl),
     token: options.token,
     bootstrapToken: options.bootstrapToken,

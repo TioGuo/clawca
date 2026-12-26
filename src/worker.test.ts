@@ -2089,3 +2089,62 @@ test('revoking adoption invalidates pending event and polling reads', async () =
     }
   }
 })
+
+test('direct server changes never forward previously saved credentials', async () => {
+  let api!: OrcaWorkerApi
+  const headers: Array<string | null> = []
+  const host = mockHost({ settings: { protocol: 'openai-http', serverUrl: 'https://a.test' } })
+  const activate = createWorkerActivator({ fetchImpl: async (_, init) => {
+    headers.push(new Headers(init?.headers).get('authorization'))
+    return Response.json({ choices: [{ message: { content: 'ok' } }] })
+  } })
+  const worker = await mountWorker({ default(orca) { api = orca; activate(orca) }, deactivate }, { host })
+  try {
+    await worker.request('clawca.saveConfig', { token: 'fixture-a' })
+    await worker.request('clawca.sendMessage', { text: 'A' })
+    await api.settings.set('serverUrl', 'https://b.test')
+    await worker.request('clawca.sendMessage', { text: 'B' })
+    assert.deepEqual(headers, ['Bearer fixture-a', null])
+    assert.equal((await worker.request('clawca.state')).config.hasToken, false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('legacy credentials stay unbound and a changed host sees no device grants after restart', async () => {
+  const host = mockHost({
+    settings: { serverUrl: 'wss://a.test', protocol: 'gateway-ws' },
+    secrets: { 'openclaw.token': 'legacy', 'openclaw.deviceToken': 'legacy-device',
+      'openclaw.nodeDeviceToken': 'legacy-node' }
+  })
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method !== 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { sessions: [], messages: [] } })
+      return
+    }
+    const { role } = frame.params as { role: string }
+    emit({ type: 'res', id: frame.id, ok: true, payload: {
+      protocol: 3, auth: { deviceToken: role + '-fixture', scopes: ['operator.read'] }
+    } })
+  })
+  let api!: OrcaWorkerApi
+  const activate = createWorkerActivator({ WebSocketImpl })
+  const start = () => mountWorker({ default(orca) { api = orca; activate(orca) }, deactivate }, { host })
+  let worker = await start()
+  try {
+    const initial = await worker.request('clawca.state')
+    assert.equal(initial.config.hasToken || initial.config.hasDeviceToken || initial.node.hasNodeDeviceToken, false)
+    await worker.request('clawca.saveConfig', { token: 'fixture-a' })
+    await worker.request('clawca.testConnection')
+    const ready = await worker.request('clawca.setNodeEnabled', { enabled: true })
+    assert.ok(ready.config.hasDeviceToken && ready.node.hasNodeDeviceToken)
+    await worker.request('clawca.setNodeEnabled', { enabled: false })
+    await api.settings.set('serverUrl', 'wss://b.test')
+    await worker.deactivate()
+    worker = await start()
+    const other = await worker.request('clawca.state')
+    assert.equal(other.config.hasToken || other.config.hasDeviceToken || other.node.hasNodeDeviceToken, false)
+  } finally {
+    await worker.deactivate()
+  }
+})

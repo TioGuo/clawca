@@ -27,6 +27,7 @@ export const ORCA_NODE_COMMANDS = [
 export type OrcaNodeCommand = (typeof ORCA_NODE_COMMANDS)[number]
 
 export interface NodeConnectionConfig {
+  serverUrl: string
   wsUrl: string
   token?: string | null
   bootstrapToken?: string | null
@@ -61,7 +62,7 @@ export type NodeLifecycleStatus = 'disconnected' | 'connecting' | 'connected' | 
 
 export interface OpenClawNodeCallbacks {
   onStatus?: (state: NodeLifecycleStatus, detail?: string) => void
-  onHello?: (info: NodeHelloInfo) => void
+  onHello?: (info: NodeHelloInfo, serverUrl: string) => void
   onInvoke: (request: NodeInvokeRequest) => Promise<NodeInvokeResponse>
 }
 
@@ -123,6 +124,7 @@ function parseInvokeParams(payload: Record<string, unknown>): Record<string, unk
 
 function nodeConfigSignature(cfg: NodeConnectionConfig): string {
   return JSON.stringify([
+    cfg.serverUrl,
     cfg.wsUrl,
     cfg.token ?? '',
     cfg.bootstrapToken ?? '',
@@ -199,9 +201,10 @@ export class OpenClawNodeClient {
 
     if (!this.connectPromise) {
       this.clearReconnectTimer()
-      this.connectPromise = this.openAndHandshake(cfg).finally(() => {
-        this.connectPromise = null
+      const connecting = this.openAndHandshake(cfg).finally(() => {
+        if (this.connectPromise === connecting) this.connectPromise = null
       })
+      this.connectPromise = connecting
     }
 
     if (!signal) {
@@ -235,6 +238,7 @@ export class OpenClawNodeClient {
     this.connected = false
     this.lastHello = null
 
+    this.connectPromise = null
     const oldWs = this.ws
     this.ws = null
     if (oldWs) {
@@ -382,6 +386,10 @@ export class OpenClawNodeClient {
         if (handshakeSettled) return
         handshakeSettled = true
         clearTimers()
+        if (this.ws !== ws) {
+          reject(err)
+          return
+        }
         if (stopRetry) {
           this.stopReconnect = true
         }
@@ -490,6 +498,7 @@ export class OpenClawNodeClient {
       })
 
       ws.addEventListener('message', (event) => {
+        if (this.ws !== ws) return
         const raw = typeof event.data === 'string' ? event.data : String(event.data ?? '')
         let frame: GatewayFrame
         try {
@@ -522,7 +531,7 @@ export class OpenClawNodeClient {
                 ...(issuedDeviceToken ? { issuedDeviceToken } : {})
               }
               this.lastHello = info
-              this.callbacks.onHello?.(info)
+              this.callbacks.onHello?.(info, cfg.serverUrl)
               this.callbacks.onStatus?.('connected', `OpenClaw Node 已在线（${info.latencyMs}ms）`)
               resolve(info)
             } else {
