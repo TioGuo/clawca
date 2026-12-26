@@ -34,6 +34,7 @@ export interface OpenClawClientOptions {
   WebSocketImpl?: typeof WebSocket
   persistentClient?: PersistentGatewayClient
   beforeDispatch?: () => Promise<void>
+  idempotencyKey?: string
 }
 
 export interface PingResult {
@@ -706,7 +707,7 @@ async function chatGatewayWs(
   callbacks: SendChatCallbacks = {}
 ): Promise<ChatResult> {
   const startedAt = Date.now()
-  const idempotencyKey = randomId('idem')
+  const idempotencyKey = options.idempotencyKey ?? randomId('idem')
   const sessionKey = options.sessionKey.trim() || 'agent:main:main'
   const rpcAttachments = formatRpcAttachments(attachments)
 
@@ -1119,6 +1120,7 @@ async function chatOpenAiHttp(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const { chatUrl } = deriveHttpEndpoints(options.serverUrl)
   const headers = buildAuthHeaders(options.token)
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
   const startedAt = Date.now()
 
   const recentMessages: Array<{ role: string; content: unknown }> = history

@@ -1675,6 +1675,7 @@ test('OpenClaw node rejects mismatched setup code server and surfaces pairing_re
 
 test('OpenClaw node emits orca.node.ready and orca.agent.status via node.event only for subscribed agents', async () => {
   const nodeEvents: Array<{ event: string; payload: Record<string, unknown> }> = []
+  const reportKeys: string[] = []
   const socketsByIndex = new Map<number, MockSocketHandle>()
   let nodeSocketIdx = -1
   const invokeResults = new Map<string, Record<string, unknown>>()
@@ -1703,6 +1704,11 @@ test('OpenClaw node emits orca.node.ready and orca.agent.status via node.event o
         return
       }
       if (frame.method === 'chat.send') {
+        reportKeys.push((frame.params as { idempotencyKey: string }).idempotencyKey)
+        if (reportKeys.length === 1) {
+          emit({ type: 'res', id: frame.id, ok: false, error: { message: 'unavailable' } })
+          return
+        }
         emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'evt-chat-1' } })
         emit({
           type: 'event',
@@ -1798,14 +1804,18 @@ test('OpenClaw node emits orca.node.ready and orca.agent.status via node.event o
     terminalId: 'term-evt-1',
     subscribed: true
   })
-  await worker.emit('agent.status.changed', {
-    workspaceId: 'ws-1',
-    paneKey: 'pane-evt',
-    terminalId: 'term-evt-1',
-    state: 'done',
-    receivedAt: 2000
-  })
-  await new Promise((r) => setTimeout(r, 60))
+  const event = {
+    workspaceId: 'ws-1', paneKey: 'pane-evt', terminalId: 'term-evt-1',
+    state: 'done' as const, receivedAt: 2000
+  }
+  // Gateway rejects the first report. A replay retries chat only, and a third copy is ignored.
+  for (let i = 0; i < 3; i++) {
+    await worker.emit('agent.status.changed', event)
+    await pause(40)
+  }
+  assert.equal(reportKeys.length, 2)
+  assert.ok(reportKeys[0])
+  assert.equal(reportKeys[1], reportKeys[0])
 
   const statusEvents = nodeEvents.filter((e) => e.event === 'orca.agent.status')
   assert.equal(statusEvents.length, 1)
@@ -2196,6 +2206,48 @@ test('concurrent approval queue operations preserve independent commands', async
     assert.deepEqual((await readPendingActions(api)).map(item => item.sessionKey), ['two', 'three'])
     await Promise.all([queuePendingGodCommands(api, [{ action: 'list_projects' }], 'four'), clearPendingActions(api)])
     assert.deepEqual(await readPendingActions(api), [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('a failed notification can be retried and a delivered notification stays deduplicated', async () => {
+  const keys: Array<string | null> = []
+  const worker = await watchFixture(async (_, init) => {
+    keys.push(new Headers(init?.headers).get('idempotency-key'))
+    if (keys.length === 1) return new Response('unavailable', { status: 503 })
+    return Response.json({ choices: [{ message: { content: 'ok' } }] })
+  })
+  try {
+    for (let i = 0; i < 3; i++) {
+      await worker.emit('agent.status.changed', statusEvent)
+      await pause(25)
+      const [agent] = (await worker.request('clawca.state')).team.agents
+      assert.equal(agent.lastReportedStateAt, i === 0 ? 1 : statusEvent.receivedAt)
+    }
+    assert.equal(keys.length, 2)
+    assert.ok(keys[0])
+    assert.equal(keys[1], keys[0])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('polling retries failed reports and concurrent events do not duplicate delivery', async () => {
+  const keys: Array<string | null> = []
+  const worker = await watchFixture(async (_, init) => {
+    keys.push(new Headers(init?.headers).get('idempotency-key'))
+    if (keys.length === 1) throw new Error('offline')
+    await pause(25)
+    return Response.json({ choices: [{ message: { content: 'ok' } }] })
+  }, undefined, true)
+  try {
+    await Promise.all([worker.emit('agent.status.changed', statusEvent),
+      worker.emit('agent.status.changed', { ...statusEvent, receivedAt: 43 })])
+    await pause(110)
+    assert.equal(keys.length, 2)
+    assert.ok(keys[0])
+    assert.equal(keys[1], keys[0])
   } finally {
     await worker.deactivate()
   }

@@ -1384,7 +1384,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       targetSessionKey: string,
       autoDepth: number,
       signal?: AbortSignal,
-      subscription?: { target: ManagedAgentRecord; epoch: number }
+      subscription?: {
+        target: ManagedAgentRecord
+        epoch: number
+        idempotencyKey: string
+        delivered: () => Promise<void>
+      }
     ): Promise<void> => {
       const { view, options } = await buildClientOptions(signal)
       if (subscription && view.serverUrl !== subscription.target.serverUrl) return
@@ -1392,6 +1397,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const epoch = teamEpoch
       const sessionOptions = {
         ...options, sessionKey: targetSessionKey || view.sessionKey,
+        idempotencyKey: subscription?.idempotencyKey,
         beforeDispatch: subscription ? async () => {
           if (!(await stillSubscribed(subscription.target, subscription.epoch))) {
             throw new Error('订阅授权已失效')
@@ -1411,6 +1417,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             orca.panels.post('clawca.stream', { messageId: replyId, text: partialText })
           }
         })
+        // A subsequent local history or command error must not repeat a delivered notification.
+        if (subscription) await subscription.delivered()
         await persistIssuedDeviceAuth(orca, view.serverUrl, result.issuedDeviceToken, result.issuedScopes)
 
         const latestMessages = await readMessages(orca, sessionOptions)
@@ -1462,8 +1470,30 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         agents.some(item => sameGrant(item, target) && item.subscribed && item.state !== 'closed')
     }
 
-    // Both CLI polling and host events can finish after an unsubscribe or a new adoption.
+    // Only serialize status handling for this grant. Revocation never waits for a remote call.
+    const reportTails = new Map<string, Promise<void>>()
+    const sentNodeEvents = new Set<string>()
     const processAgentStatus = async (
+      target: ManagedAgentRecord, state: ManagedAgentRecord['state'], at: number,
+      epoch: number, preview?: string | null, title = target.title
+    ) => {
+      const key = JSON.stringify([target.serverUrl, target.sessionKey, target.terminalId,
+        target.grantId ?? target.createdAt])
+      const previous = reportTails.get(key) ?? Promise.resolve()
+      const task = previous.then(async () => {
+        const current = (await readManagedAgents(orca)).find(item => sameGrant(item, target))
+        if (!current || current.state === 'closed' || epoch !== teamEpoch) return
+        await applyAgentStatus(current, state, at, epoch, preview, title)
+      }).catch(() => orca.log('智能体状态更新失败'))
+      reportTails.set(key, task)
+      try {
+        await task
+      } finally {
+        if (reportTails.get(key) === task) reportTails.delete(key)
+      }
+    }
+
+    const applyAgentStatus = async (
       target: ManagedAgentRecord, state: ManagedAgentRecord['state'], at: number,
       epoch: number, preview?: string | null, title = target.title
     ) => {
@@ -1484,9 +1514,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       if (!(await stillSubscribed(target, epoch))) return
       const digest = kind === 'chat' ? digestReportText(output) : null
       if (!changed && digest && digest === target.lastReportedDigest) return
-      if (!(await patchManagedAgent(orca, target, {
-        ...status, lastReportedStateAt: at, ...(digest ? { lastReportedDigest: digest } : {})
-      }))) return
+      // Poll and host event timestamps can differ for the same chat reply.
+      const idempotencyKey = 'report-' + createHash('sha256').update(JSON.stringify([
+        target.serverUrl, target.sessionKey, target.terminalId, target.grantId ?? target.createdAt,
+        state, digest ? [digest, target.lastReportedStateAt] : at
+      ])).digest('hex')
 
       const report = tail ? [
         '[Clawca 订阅智能体消息]',
@@ -1499,14 +1531,24 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       ].filter(Boolean).join('\n') : formatChatSubscriptionReport({ ...target, ...status }, state, output)
 
       if (!(await stillSubscribed(target, epoch))) return
-      emitNodeEvent('orca.agent.status', {
+      if (!sentNodeEvents.has(idempotencyKey) && emitNodeEvent('orca.agent.status', {
         agentId: target.terminalId, kind, agent: target.agent, title: title ?? null,
         projectName: target.projectName, workspaceName: target.workspaceName, state, output,
         ...(tail ? { lineCount: tail.lineCount } : {}),
         serverUrl: target.serverUrl, sessionKey: target.sessionKey, sentAtMs: Date.now()
-      })
-      await sendInternalTurnToOpenClaw(report, target.sessionKey, 0, undefined, { target, epoch })
-        .catch(() => orca.log('订阅消息回传失败'))
+      })) {
+        sentNodeEvents.add(idempotencyKey)
+        if (sentNodeEvents.size > 256) sentNodeEvents.delete(sentNodeEvents.values().next().value!)
+      }
+      await sendInternalTurnToOpenClaw(report, target.sessionKey, 0, undefined, {
+        target, epoch, idempotencyKey,
+        delivered: async () => {
+          if (!(await stillSubscribed(target, epoch))) return
+          await patchManagedAgent(orca, target, {
+            ...status, lastReportedStateAt: at, ...(digest ? { lastReportedDigest: digest } : {})
+          })
+        }
+      }).catch(() => orca.log('订阅回传或后续处理失败，请核对云端历史'))
     }
 
     const pollSubscribedChatAgents = async (): Promise<void> => {
