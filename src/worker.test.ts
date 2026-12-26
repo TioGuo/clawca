@@ -2033,3 +2033,59 @@ test('exports clawca-orca OpenClaw Skill covering all registered Node commands a
   }
   await worker.deactivate()
 })
+
+const statusEvent = { workspaceId: 'wt', paneKey: 'watch-pane', state: 'done' as const, receivedAt: 42 }
+const watchId = 'orca_session_id:watched'
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+async function watchFixture(fetchImpl: typeof fetch, beforeRead = async () => {}, poll = false) {
+  let finished = false
+  const orcaCli: OrcaCliAdapter = {
+    async listAgents() {
+      return [{ orcaSessionId: 'watched', kind: 'chat', agent: 'codex',
+        state: finished ? 'done' : 'working', worktreeId: 'wt', workspace: 'main', repo: 'demo',
+        hostId: 'local', paneKey: 'watch-pane', terminalId: null, title: 'test',
+        lastAssistantMessage: null, updatedAt: finished ? 42 : 1 }]
+    },
+    async readAgent() {
+      await beforeRead()
+      return { orcaSessionId: 'watched', kind: 'chat', agent: 'codex', state: 'done',
+        entries: [{ kind: 'message', role: 'assistant', text: 'private reply' }], limited: false }
+    },
+    async sendChatAgent() { throw new Error('unexpected call') }
+  }
+  const host = mockHost({ settings: { serverUrl: 'https://watch.test', protocol: 'openai-http', godMode: 'auto' } })
+  const worker = await mountWorker({ default: createWorkerActivator({
+    fetchImpl, orcaCli, chatPollIntervalMs: poll ? 10 : 60_000
+  }), deactivate }, { host })
+  await worker.request('clawca.adoptAgent', { agentId: watchId, subscribe: true })
+  finished = true
+  return worker
+}
+
+test('revoking adoption invalidates pending event and polling reads', async () => {
+  for (const poll of [false, true]) {
+    let started!: () => void
+    let release!: () => void
+    const entered = new Promise<void>(resolve => { started = resolve })
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let reports = 0
+    const worker = await watchFixture(async () => {
+      reports++
+      return Response.json({ choices: [{ message: { content: 'ok' } }] })
+    }, async () => { started(); await blocked }, poll)
+    try {
+      const event = poll ? null : worker.emit('agent.status.changed', statusEvent)
+      await Promise.race([entered, pause(500).then(() => { throw new Error('read never started') })])
+      await worker.request('clawca.unadoptAgent', { agentId: watchId })
+      release()
+      await event
+      await pause(35)
+      assert.equal((await worker.request('clawca.state')).team.agents.length, 0)
+      assert.equal(reports, 0)
+    } finally {
+      release()
+      await worker.deactivate()
+    }
+  }
+})

@@ -188,10 +188,12 @@ export class PersistentGatewayClient {
     cfg: GatewayConnectionConfig,
     method: string,
     params: Record<string, unknown>,
-    options: { timeoutMs?: number; signal?: AbortSignal } = {}
+    options: { timeoutMs?: number; signal?: AbortSignal; beforeDispatch?: () => Promise<void> } = {}
   ): Promise<{ payload: Record<string, unknown> | undefined; hello: GatewayHelloInfo }> {
     const hello = await this.ensureConnected(cfg, options.signal)
     const ws = this.ws
+    if (options.beforeDispatch) await options.beforeDispatch()
+    if (ws !== this.ws) throw new Error('Gateway 连接已切换')
     if (!ws || !this.isConnected()) {
       throw new Error('Gateway 长连接已断开')
     }

@@ -31,6 +31,8 @@ export type ManagedAgentRecord = {
   sessionKey: string
   createdAt: number
   updatedAt: number
+  /** Rotates on every change of subscription or ownership. */
+  grantId?: string
   lastReportedStateAt?: number | null
   lastReportedDigest?: string | null
 }

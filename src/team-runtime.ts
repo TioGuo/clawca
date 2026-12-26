@@ -98,13 +98,47 @@ export async function readManagedAgents(orca: OrcaWorkerApi): Promise<ManagedAge
   return raw.filter(isManagedAgent)
 }
 
-export async function saveManagedAgents(
+// Serialize only storage transactions. Never hold a queue while calling an agent or gateway.
+function createStorageQueue() {
+  const tails = new WeakMap<OrcaWorkerApi, Promise<void>>()
+  return function run<T>(orca: OrcaWorkerApi, task: () => Promise<T>): Promise<T> {
+    const result = (tails.get(orca) ?? Promise.resolve()).then(task)
+    tails.set(orca, result.then(() => {}, () => {}))
+    return result
+  }
+}
+
+const agentQueue = createStorageQueue()
+
+export function sameGrant(a: ManagedAgentRecord, b: ManagedAgentRecord): boolean {
+  return a.serverUrl === b.serverUrl && a.sessionKey === b.sessionKey &&
+    a.terminalId === b.terminalId && a.createdAt === b.createdAt && a.grantId === b.grantId
+}
+
+function updateManagedAgents(
   orca: OrcaWorkerApi,
-  agents: ManagedAgentRecord[]
-): Promise<ManagedAgentRecord[]> {
-  const trimmed = agents.slice(-MAX_STORED_AGENTS)
-  await orca.storage.set(AGENTS_KEY, trimmed)
-  return trimmed
+  change: (agents: ManagedAgentRecord[]) => ManagedAgentRecord[]
+): Promise<void> {
+  return agentQueue(orca, async () => {
+    const current = await readManagedAgents(orca)
+    const next = change(current)
+    if (next !== current) await orca.storage.set(AGENTS_KEY, next.slice(-MAX_STORED_AGENTS))
+  })
+}
+
+export async function patchManagedAgent(
+  orca: OrcaWorkerApi, target: ManagedAgentRecord, patch: Partial<ManagedAgentRecord>
+): Promise<boolean> {
+  let applied = false
+  await updateManagedAgents(orca, agents => {
+    const index = agents.findIndex(item => sameGrant(item, target) && item.state !== 'closed')
+    if (index < 0) return agents
+    const next = agents.slice()
+    next[index] = { ...agents[index]!, ...patch, updatedAt: Date.now() }
+    applied = true
+    return next
+  })
+  return applied
 }
 
 export async function readPendingActions(orca: OrcaWorkerApi): Promise<PendingGodAction[]> {
@@ -429,24 +463,13 @@ export async function adoptManagedAgent(
     throw new Error('未找到该本机智能体，请刷新列表后重试')
   }
 
-  const existing = await readManagedAgents(orca)
-  const ownedActive = existing.find(
-    (item) =>
-      item.serverUrl === serverUrl &&
-      item.sessionKey === sessionKey &&
-      item.state !== 'closed' &&
-      matchesAgentTarget(item, target.agentId)
-  )
-  if (ownedActive) {
-    return ownedActive
-  }
-
   const now = Date.now()
   const baselineDigest = target.preview ? digestReportText(target.preview) : null
   const record: ManagedAgentRecord = {
     terminalId: target.agentId,
     kind: target.kind,
     adopted: true,
+    grantId: makeId('grant'),
     orcaSessionId: target.orcaSessionId,
     paneKey: target.paneKey,
     title: target.title,
@@ -467,19 +490,18 @@ export async function adoptManagedAgent(
     lastReportedDigest: baselineDigest
   }
 
-  await saveManagedAgents(orca, [
-    ...existing.filter(
-      (item) =>
-        !(
-          item.serverUrl === serverUrl &&
-          item.sessionKey === sessionKey &&
-          matchesAgentTarget(item, record.terminalId)
-        )
-    ),
-    record
-  ])
-
-  return record
+  let adopted = record
+  await updateManagedAgents(orca, existing => {
+    const matches = (item: ManagedAgentRecord) => item.serverUrl === serverUrl &&
+      item.sessionKey === sessionKey && matchesAgentTarget(item, record.terminalId)
+    const active = existing.find(item => matches(item) && item.state !== 'closed')
+    if (active) {
+      adopted = active
+      return existing
+    }
+    return [...existing.filter(item => !matches(item)), record]
+  })
+  return adopted
 }
 
 export async function unadoptManagedAgent(
@@ -489,22 +511,16 @@ export async function unadoptManagedAgent(
 ): Promise<boolean> {
   const settings = await orca.settings.get()
   const serverUrl = currentServer(settings)
-  const existing = await readManagedAgents(orca)
-  const target = existing.find(
-    (item) =>
-      item.serverUrl === serverUrl &&
-      item.sessionKey === sessionKey &&
-      matchesAgentTarget(item, agentId)
-  )
-  if (!target) return false
-  if (!target.adopted) {
-    throw new Error('仅支持对已接管的智能体取消接管；自建终端请使用关闭')
-  }
-  await saveManagedAgents(
-    orca,
-    existing.filter((item) => item !== target)
-  )
-  return true
+  let removed = false
+  await updateManagedAgents(orca, existing => {
+    const target = existing.find(item => item.serverUrl === serverUrl &&
+      item.sessionKey === sessionKey && matchesAgentTarget(item, agentId))
+    if (!target) return existing
+    if (!target.adopted) throw new Error('仅支持对已接管的智能体取消接管；自建终端请使用关闭')
+    removed = true
+    return existing.filter(item => item !== target)
+  })
+  return removed
 }
 
 export async function sendFollowUpToManagedAgent(
@@ -519,7 +535,9 @@ export async function sendFollowUpToManagedAgent(
     throw new Error('追加任务内容不能为空')
   }
   const kind = resolveAgentKind(target)
-  const existing = await readManagedAgents(orca)
+  const markWorking = () => patchManagedAgent(orca, target, {
+    state: 'working', promptPreview: cleanPrompt.slice(0, 120)
+  })
 
   if (kind === 'chat') {
     const sessionId = target.orcaSessionId || target.terminalId
@@ -527,19 +545,7 @@ export async function sendFollowUpToManagedAgent(
       throw new Error('缺少聊天智能体会话 ID，无法发送消息')
     }
     const res = await cli.sendChatAgent(sessionId, cleanPrompt, { now })
-    const updated = existing.map((item) =>
-      item.terminalId === target.terminalId &&
-      item.serverUrl === target.serverUrl &&
-      item.sessionKey === target.sessionKey
-        ? {
-            ...item,
-            state: 'working' as const,
-            promptPreview: cleanPrompt.slice(0, 120),
-            updatedAt: Date.now()
-          }
-        : item
-    )
-    await saveManagedAgents(orca, updated)
+    await markWorking()
     return {
       ok: true,
       action: 'send_agent',
@@ -565,19 +571,7 @@ export async function sendFollowUpToManagedAgent(
     text: cleanPrompt,
     enter: true
   })
-  const updated = existing.map((item) =>
-    item.terminalId === target.terminalId &&
-    item.serverUrl === target.serverUrl &&
-    item.sessionKey === target.sessionKey
-      ? {
-          ...item,
-          state: 'working' as const,
-          promptPreview: cleanPrompt.slice(0, 120),
-          updatedAt: Date.now()
-        }
-      : item
-  )
-  await saveManagedAgents(orca, updated)
+  await markWorking()
   return {
     ok: true,
     action: 'send_agent',
@@ -861,6 +855,7 @@ export async function executeGodCommand(
         terminalId,
         kind: 'terminal',
         adopted: false,
+        grantId: makeId('grant'),
         workspaceId,
         projectId: project?.id ?? null,
         projectName: project?.name ?? cmd.projectName ?? null,
@@ -878,8 +873,7 @@ export async function executeGodCommand(
         lastReportedDigest: null
       }
 
-      const existing = await readManagedAgents(orca)
-      await saveManagedAgents(orca, [
+      await updateManagedAgents(orca, existing => [
         ...existing.filter((item) => item.terminalId !== terminalId),
         record
       ])
@@ -908,13 +902,7 @@ export async function executeGodCommand(
         throw new Error('该智能体为用户授权接管的会话，不可远程关闭；请由用户在军团面板取消接管')
       }
       await orca.host.call('terminal.close', { terminalId: rec.terminalId })
-      const existing = await readManagedAgents(orca)
-      const updated = existing.map((item) =>
-        item.terminalId === rec.terminalId && owned(item)
-          ? { ...item, state: 'closed' as const, subscribed: false, updatedAt: Date.now() }
-          : item
-      )
-      await saveManagedAgents(orca, updated)
+      await patchManagedAgent(orca, rec, { state: 'closed', subscribed: false, grantId: makeId('grant') })
       return {
         ok: true,
         action: 'close_agent',
@@ -927,13 +915,7 @@ export async function executeGodCommand(
     case 'subscribe_agent': {
       const rec = matchedRecord!
       const watchStates: AgentWatchState[] = cmd.watchStates ?? [...DEFAULT_WATCH_STATES]
-      const existing = await readManagedAgents(orca)
-      const next = existing.map((item) =>
-        item.terminalId === rec.terminalId && owned(item)
-          ? { ...item, subscribed: true, watchStates, updatedAt: Date.now() }
-          : item
-      )
-      await saveManagedAgents(orca, next)
+      await patchManagedAgent(orca, rec, { subscribed: true, watchStates, grantId: makeId('grant') })
       return {
         ok: true,
         action: 'subscribe_agent',
@@ -947,13 +929,7 @@ export async function executeGodCommand(
 
     case 'unsubscribe_agent': {
       const rec = matchedRecord!
-      const existing = await readManagedAgents(orca)
-      const updated = existing.map((item) =>
-        item.terminalId === rec.terminalId && owned(item)
-          ? { ...item, subscribed: false, updatedAt: Date.now() }
-          : item
-      )
-      await saveManagedAgents(orca, updated)
+      await patchManagedAgent(orca, rec, { subscribed: false, grantId: makeId('grant') })
       return {
         ok: true,
         action: 'unsubscribe_agent',

@@ -42,6 +42,8 @@ import type {
   ConnectionState,
   GodMode,
   HistoryMeta,
+  ManagedAgentRecord,
+  AgentWatchState,
   NodeConnectionStatus,
   NodeInvokeLogEntry,
   NodeState,
@@ -78,7 +80,8 @@ import {
   readTeamState,
   readTerminalOutputById,
   resolveAgentKind,
-  saveManagedAgents,
+  patchManagedAgent,
+  sameGrant,
   savePendingActions,
   sendFollowUpToManagedAgent,
   unadoptManagedAgent
@@ -1380,12 +1383,21 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       text: string,
       targetSessionKey: string,
       autoDepth: number,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      subscription?: { target: ManagedAgentRecord; epoch: number }
     ): Promise<void> => {
       const { view, options } = await buildClientOptions(signal)
+      if (subscription && view.serverUrl !== subscription.target.serverUrl) return
       if (!view.serverUrl) return
       const epoch = teamEpoch
-      const sessionOptions = { ...options, sessionKey: targetSessionKey || view.sessionKey }
+      const sessionOptions = {
+        ...options, sessionKey: targetSessionKey || view.sessionKey,
+        beforeDispatch: subscription ? async () => {
+          if (!(await stillSubscribed(subscription.target, subscription.epoch))) {
+            throw new Error('订阅授权已失效')
+          }
+        } : undefined
+      }
       const existing = await readMessages(orca, sessionOptions)
       const replyId = makeMessageId('assistant')
 
@@ -1443,6 +1455,60 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         .filter(Boolean)
         .join('\n')
 
+    const stillSubscribed = async (target: ManagedAgentRecord, epoch: number) => {
+      const [settings, agents] = await Promise.all([orca.settings.get(), readManagedAgents(orca)])
+      return epoch === teamEpoch && settings.godMode !== 'off' &&
+        asString(settings.serverUrl, '').trim() === target.serverUrl &&
+        agents.some(item => sameGrant(item, target) && item.subscribed && item.state !== 'closed')
+    }
+
+    // Both CLI polling and host events can finish after an unsubscribe or a new adoption.
+    const processAgentStatus = async (
+      target: ManagedAgentRecord, state: ManagedAgentRecord['state'], at: number,
+      epoch: number, preview?: string | null, title = target.title
+    ) => {
+      const changed = target.state !== state
+      const notify = target.subscribed && target.watchStates.includes(state as AgentWatchState) &&
+        target.lastReportedStateAt !== at && await stillSubscribed(target, epoch)
+      const status = { state, ...(title ? { title } : {}) }
+      if (!notify) {
+        if (changed || target.title !== title) await patchManagedAgent(orca, target, status)
+        return
+      }
+
+      const kind = resolveAgentKind(target)
+      const tail = kind === 'terminal' ? await readTerminalOutputById(orca, target.terminalId, 45) : null
+      const output = tail ? tail.output : (await readChatAgentLatestReply(
+        orcaCli, target.orcaSessionId || target.terminalId, preview
+      )).replyText
+      if (!(await stillSubscribed(target, epoch))) return
+      const digest = kind === 'chat' ? digestReportText(output) : null
+      if (!changed && digest && digest === target.lastReportedDigest) return
+      if (!(await patchManagedAgent(orca, target, {
+        ...status, lastReportedStateAt: at, ...(digest ? { lastReportedDigest: digest } : {})
+      }))) return
+
+      const report = tail ? [
+        '[Clawca 订阅智能体消息]',
+        `- terminalId：${target.terminalId}`,
+        `- 智能体：${target.agent}`,
+        target.projectName ? `- 项目：${target.projectName}` : null,
+        target.workspaceName ? `- 工作区：${target.workspaceName}` : null,
+        `- 最新状态：${state}`,
+        output ? `- 终端最后 ${tail.lineCount} 行输出：\n\`\`\`text\n${output}\n\`\`\`` : '- 终端输出：（无新输出）'
+      ].filter(Boolean).join('\n') : formatChatSubscriptionReport({ ...target, ...status }, state, output)
+
+      if (!(await stillSubscribed(target, epoch))) return
+      emitNodeEvent('orca.agent.status', {
+        agentId: target.terminalId, kind, agent: target.agent, title: title ?? null,
+        projectName: target.projectName, workspaceName: target.workspaceName, state, output,
+        ...(tail ? { lineCount: tail.lineCount } : {}),
+        serverUrl: target.serverUrl, sessionKey: target.sessionKey, sentAtMs: Date.now()
+      })
+      await sendInternalTurnToOpenClaw(report, target.sessionKey, 0, undefined, { target, epoch })
+        .catch(() => orca.log('订阅消息回传失败'))
+    }
+
     const pollSubscribedChatAgents = async (): Promise<void> => {
       if (chatPollInFlight) return
       chatPollInFlight = true
@@ -1473,109 +1539,19 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             .map((item) => [item.paneKey, item])
         )
 
-        const reportsToSend: Array<{
-          sessionKey: string
-          report: string
-          eventPayload: Record<string, unknown>
-        }> = []
         let changed = false
-        const currentAgents = await readManagedAgents(orca)
-        const nextAgents = [...currentAgents]
-
-        for (let i = 0; i < nextAgents.length; i++) {
-          const item = nextAgents[i]!
-          if (
-            item.serverUrl !== view.serverUrl ||
-            item.state === 'closed' ||
-            !item.subscribed ||
-            resolveAgentKind(item) !== 'chat'
-          ) {
-            continue
-          }
-          const live =
-            (item.orcaSessionId
-              ? liveBySession.get(stripOrcaSessionPrefix(item.orcaSessionId))
-              : undefined) ??
-            (item.paneKey ? liveByPane.get(item.paneKey) : undefined)
+        for (const item of watchedChats) {
+          const live = item.orcaSessionId
+            ? liveBySession.get(stripOrcaSessionPrefix(item.orcaSessionId))
+            : item.paneKey ? liveByPane.get(item.paneKey) : undefined
           if (!live) continue
-
-          const prevState = item.state
-          const nextState = live.state
-          const liveUpdatedAt = live.updatedAt ?? Date.now()
-          const watchHit = item.watchStates.includes(
-            nextState as 'done' | 'blocked' | 'waiting'
-          )
-          const stateChanged = prevState !== nextState
-          const updatedAtChanged = live.updatedAt !== null && live.updatedAt !== item.lastReportedStateAt
-
-          let updatedRecord = item
-          if (stateChanged || (live.title && live.title !== item.title)) {
-            updatedRecord = {
-              ...updatedRecord,
-              state: nextState,
-              title: live.title ?? updatedRecord.title,
-              updatedAt: Date.now()
-            }
-            changed = true
-          }
-
-          if (watchHit && (stateChanged || updatedAtChanged)) {
-            const readRes = await readChatAgentLatestReply(
-              orcaCli,
-              item.orcaSessionId || item.terminalId,
-              live.lastAssistantMessage
-            )
-            if (!(await teamEnabled(epoch))) return
-            const digest = digestReportText(readRes.replyText)
-            const duplicateDigest = Boolean(digest && digest === item.lastReportedDigest)
-            if (!duplicateDigest || stateChanged) {
-              updatedRecord = {
-                ...updatedRecord,
-                state: nextState,
-                updatedAt: Date.now(),
-                lastReportedStateAt: liveUpdatedAt,
-                lastReportedDigest: digest ?? item.lastReportedDigest ?? null
-              }
-              changed = true
-              reportsToSend.push({
-                sessionKey: item.sessionKey,
-                report: formatChatSubscriptionReport(updatedRecord, nextState, readRes.replyText),
-                eventPayload: {
-                  agentId: updatedRecord.terminalId,
-                  kind: 'chat',
-                  agent: updatedRecord.agent,
-                  title: updatedRecord.title ?? null,
-                  projectName: updatedRecord.projectName,
-                  workspaceName: updatedRecord.workspaceName,
-                  state: nextState,
-                  output: readRes.replyText,
-                  serverUrl: updatedRecord.serverUrl,
-                  sessionKey: updatedRecord.sessionKey,
-                  sentAtMs: Date.now()
-                }
-              })
-            } else if (live.updatedAt !== null && live.updatedAt !== item.lastReportedStateAt) {
-              updatedRecord = {
-                ...updatedRecord,
-                lastReportedStateAt: liveUpdatedAt
-              }
-              changed = true
-            }
-          }
-
-          nextAgents[i] = updatedRecord
+          if (item.state === live.state && (!live.title || live.title === item.title) &&
+              (live.updatedAt === null || live.updatedAt === item.lastReportedStateAt)) continue
+          await processAgentStatus(item, live.state, live.updatedAt ?? Date.now(), epoch,
+            live.lastAssistantMessage, live.title ?? item.title)
+          changed = true
         }
-
-        if (changed) {
-          await saveManagedAgents(orca, nextAgents)
-          broadcastSnapshot(orca, await buildSnapshot())
-        }
-
-        for (const pending of reportsToSend) {
-          if (!(await teamEnabled(epoch))) return
-          emitNodeEvent('orca.agent.status', pending.eventPayload)
-          await sendInternalTurnToOpenClaw(pending.report, pending.sessionKey, 0).catch(() => {})
-        }
+        if (changed) broadcastSnapshot(orca, await buildSnapshot())
       } finally {
         chatPollInFlight = false
       }
@@ -2200,7 +2176,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
                 item.orcaSessionId &&
                 stripOrcaSessionPrefix(item.orcaSessionId) === stripOrcaSessionPrefix(event.sessionId)
             )
-            return byPane || bySession
+            return event.sessionId && item.orcaSessionId ? bySession : byPane
           }
           return Boolean(
             event.terminalId &&
@@ -2210,126 +2186,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         })
         if (matched.length === 0) return
 
-        const nextState = event.state
-        const reportsToSend: Array<{
-          sessionKey: string
-          report: string
-          eventPayload: Record<string, unknown>
-        }> = []
-        let updated = agents
-
         for (const target of matched) {
-          const isChat = resolveAgentKind(target) === 'chat'
-          const shouldNotify =
-            target.subscribed &&
-            (await teamEnabled(epoch)) &&
-            target.watchStates.includes(nextState as 'done' | 'blocked' | 'waiting') &&
-            target.lastReportedStateAt !== event.receivedAt
-
-          let chatReplyText = ''
-          let chatDigest: string | null = target.lastReportedDigest ?? null
-          let skipDuplicateChat = false
-
-          if (isChat && shouldNotify) {
-            const readRes = await readChatAgentLatestReply(
-              orcaCli,
-              target.orcaSessionId || target.terminalId,
-              null
-            )
-            if (!(await teamEnabled(epoch))) return
-            chatReplyText = readRes.replyText
-            const nextDigest = digestReportText(chatReplyText)
-            if (nextDigest && nextDigest === target.lastReportedDigest && target.state === nextState) {
-              skipDuplicateChat = true
-            } else if (nextDigest) {
-              chatDigest = nextDigest
-            }
-          }
-
-          const willReport = shouldNotify && !skipDuplicateChat
-          updated = updated.map((item) =>
-            item.terminalId === target.terminalId &&
-            item.serverUrl === target.serverUrl &&
-            item.sessionKey === target.sessionKey
-              ? {
-                  ...item,
-                  state: nextState,
-                  updatedAt: Date.now(),
-                  ...(willReport
-                    ? {
-                        lastReportedStateAt: event.receivedAt,
-                        ...(isChat ? { lastReportedDigest: chatDigest } : {})
-                      }
-                    : {})
-                }
-              : item
-          )
-
-          if (willReport && (await teamEnabled(epoch))) {
-            if (isChat) {
-              reportsToSend.push({
-                sessionKey: target.sessionKey,
-                report: formatChatSubscriptionReport(target, nextState, chatReplyText),
-                eventPayload: {
-                  agentId: target.terminalId,
-                  kind: 'chat',
-                  agent: target.agent,
-                  title: target.title ?? null,
-                  projectName: target.projectName,
-                  workspaceName: target.workspaceName,
-                  state: nextState,
-                  output: chatReplyText,
-                  serverUrl: target.serverUrl,
-                  sessionKey: target.sessionKey,
-                  sentAtMs: Date.now()
-                }
-              })
-            } else {
-              const tail = await readTerminalOutputById(orca, target.terminalId, 45)
-              const report = [
-                '[Clawca 订阅智能体消息]',
-                `- terminalId：${target.terminalId}`,
-                `- 智能体：${target.agent}`,
-                target.projectName ? `- 项目：${target.projectName}` : null,
-                target.workspaceName ? `- 工作区：${target.workspaceName}` : null,
-                `- 最新状态：${nextState}`,
-                tail.output
-                  ? `- 终端最后 ${tail.lineCount} 行输出：\n\`\`\`text\n${tail.output}\n\`\`\``
-                  : '- 终端输出：（无新输出）'
-              ]
-                .filter(Boolean)
-                .join('\n')
-              reportsToSend.push({
-                sessionKey: target.sessionKey,
-                report,
-                eventPayload: {
-                  agentId: target.terminalId,
-                  kind: 'terminal',
-                  agent: target.agent,
-                  title: target.title ?? null,
-                  projectName: target.projectName,
-                  workspaceName: target.workspaceName,
-                  state: nextState,
-                  output: tail.output,
-                  lineCount: tail.lineCount,
-                  serverUrl: target.serverUrl,
-                  sessionKey: target.sessionKey,
-                  sentAtMs: Date.now()
-                }
-              })
-            }
-          }
+          await processAgentStatus(target, event.state, event.receivedAt, epoch)
         }
-
-        await saveManagedAgents(orca, updated)
         broadcastSnapshot(orca, await buildSnapshot())
-
-        for (const pending of reportsToSend) {
-          if (!(await teamEnabled(epoch))) return
-          emitNodeEvent('orca.agent.status', pending.eventPayload)
-          await sendInternalTurnToOpenClaw(pending.report, pending.sessionKey, 0).catch(() => {})
-        }
-      })()
+      })().catch(() => orca.log('智能体状态更新失败'))
     })
 
     orca.commands.register('clawca.ping', async () => {

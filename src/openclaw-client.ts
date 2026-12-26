@@ -33,6 +33,7 @@ export interface OpenClawClientOptions {
   fetchImpl?: typeof fetch
   WebSocketImpl?: typeof WebSocket
   persistentClient?: PersistentGatewayClient
+  beforeDispatch?: () => Promise<void>
 }
 
 export interface PingResult {
@@ -753,7 +754,8 @@ async function chatGatewayWs(
             ...(rpcAttachments ? { attachments: rpcAttachments } : {}),
             idempotencyKey
           },
-          { timeoutMs: Math.min(options.timeoutMs, 30_000), signal: options.signal }
+          { timeoutMs: Math.min(options.timeoutMs, 30_000), signal: options.signal,
+            beforeDispatch: options.beforeDispatch }
         )
         .then(({ payload }) => {
           if (payload && typeof payload.runId === 'string') {
@@ -1169,6 +1171,7 @@ async function chatOpenAiHttp(
   const userContent = buildHttpUserContent(text, attachments)
   recentMessages.push({ role: 'user', content: userContent })
 
+  if (options.beforeDispatch) await options.beforeDispatch()
   const res = await fetchWithTimeout(
     fetchImpl,
     chatUrl,
