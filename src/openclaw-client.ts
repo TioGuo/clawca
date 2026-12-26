@@ -631,6 +631,74 @@ async function callGatewayRpc(
   )
 }
 
+// A chat event can beat the chat.send acknowledgement (including in the same JS tick).
+function createChatReceiver(
+  sessionKey: string, startedAt: number, issued: Pick<ChatResult, 'issuedDeviceToken' | 'issuedScopes'>,
+  callbacks: SendChatCallbacks, resolve: (result: ChatResult) => void, reject: (err: Error) => void
+) {
+  let runId = ''
+  let latestText = ''
+  let finished = false
+  const early: GatewayFrame[] = []
+  let earlySize = 0
+
+  const fail = (error: Error) => {
+    finished = true
+    early.length = 0
+    reject(error)
+  }
+  const receive = (frame: GatewayFrame) => {
+    if (finished || frame.type !== 'event' || (frame.event !== 'chat' && frame.event !== 'chat.stream')) return
+    const p = frame.payload
+    if (!p || p.sessionKey !== sessionKey || typeof p.runId !== 'string' || !p.runId.trim()) return
+    if (!runId) {
+      earlySize += JSON.stringify(frame).length
+      if (early.length >= 128 || earlySize > 1024 * 1024) {
+        fail(new OpenClawError('protocol', '确认运行前收到过多事件，请核对云端历史'))
+      } else {
+        early.push(frame)
+      }
+      return
+    }
+    if (p.runId !== runId) return
+    const message = p.message && typeof p.message === 'object' ? p.message as Record<string, unknown> : null
+    const content = message ? extractTextFromContent(message.content) : ''
+    if (content) latestText = content
+    else if (typeof p.deltaText === 'string' && p.deltaText) latestText = p.replace ? p.deltaText : latestText + p.deltaText
+    else if (typeof p.delta === 'string' && p.delta) latestText += p.delta
+    else if (typeof p.text === 'string' && p.text) latestText = p.text
+
+    if (p.state === 'error' || p.state === 'aborted') {
+      const message = typeof p.errorMessage === 'string' ? p.errorMessage :
+        typeof p.error === 'string' ? p.error : p.state === 'aborted' ? '已停止生成' : 'OpenClaw 回复中断'
+      fail(new OpenClawError('server', message))
+    } else if (p.state === 'final' || p.state === 'done') {
+      finished = true
+      resolve({
+        text: latestText.trim() || '（OpenClaw 返回了空回复）',
+        protocol: 'gateway-ws', latencyMs: Date.now() - startedAt,
+        ...(issued.issuedDeviceToken ? { issuedDeviceToken: issued.issuedDeviceToken } : {}),
+        ...(issued.issuedScopes ? { issuedScopes: issued.issuedScopes } : {})
+      })
+    } else if (latestText && (p.state === 'delta' || frame.event === 'chat.stream')) {
+      callbacks.onDelta?.(latestText)
+    }
+  }
+
+  const acknowledge = (id: unknown) => {
+    if (finished || runId) return
+    if (typeof id !== 'string' || !id.trim()) {
+      fail(new OpenClawError('protocol', 'chat.send 未返回 runId，请核对云端历史'))
+      return
+    }
+    runId = id
+    callbacks.onRunId?.(id)
+    for (const frame of early) receive(frame)
+    early.length = 0
+  }
+  return { receive, acknowledge }
+}
+
 async function chatGatewayWs(
   options: OpenClawClientOptions,
   text: string,
@@ -649,8 +717,6 @@ async function chatGatewayWs(
 
     return await new Promise<ChatResult>((resolve, reject) => {
       let settled = false
-      let activeRunId: string | null = null
-      let latestText = ''
 
       const cleanup = () => {
         clearTimeout(timer)
@@ -688,61 +754,8 @@ async function chatGatewayWs(
         )
       }, options.timeoutMs)
 
-      const unsub = client.addEventListener((frame) => {
-        if (settled || frame.type !== 'event') return
-        if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
-
-        const payload = frame.payload ?? {}
-        const eventRunId = typeof payload.runId === 'string' ? payload.runId : null
-        const eventSession = typeof payload.sessionKey === 'string' ? payload.sessionKey : null
-        if (activeRunId && eventRunId && eventRunId !== activeRunId) return
-        if (!activeRunId && eventSession && eventSession !== sessionKey) return
-
-        const state = typeof payload.state === 'string' ? payload.state : ''
-        const messageObj =
-          payload.message && typeof payload.message === 'object'
-            ? (payload.message as Record<string, unknown>)
-            : null
-        const messageText = messageObj ? extractTextFromContent(messageObj.content) : ''
-
-        if (messageText) {
-          latestText = messageText
-        } else if (typeof payload.deltaText === 'string' && payload.deltaText.length > 0) {
-          latestText = payload.replace ? payload.deltaText : `${latestText}${payload.deltaText}`
-        } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
-          latestText += payload.delta
-        } else if (typeof payload.text === 'string' && payload.text.length > 0) {
-          latestText = payload.text
-        }
-
-        if (state === 'delta' || frame.event === 'chat.stream') {
-          if (latestText) callbacks.onDelta?.(latestText)
-          return
-        }
-
-        if (state === 'final' || state === 'done') {
-          done({
-            text: latestText.trim() || '（OpenClaw 返回了空回复）',
-            protocol: 'gateway-ws',
-            latencyMs: Date.now() - startedAt,
-            ...(hello.issuedDeviceToken ? { issuedDeviceToken: hello.issuedDeviceToken } : {}),
-            ...(hello.issuedScopes ? { issuedScopes: hello.issuedScopes } : {})
-          })
-          return
-        }
-
-        if (state === 'error' || state === 'aborted') {
-          const errText =
-            typeof payload.errorMessage === 'string'
-              ? payload.errorMessage
-              : typeof payload.error === 'string'
-                ? payload.error
-                : state === 'aborted'
-                  ? '已停止生成'
-                  : `OpenClaw 回复中断（${state}）`
-          fail(new OpenClawError('server', errText))
-        }
-      })
+      const receiver = createChatReceiver(sessionKey, startedAt, hello, callbacks, done, fail)
+      const unsub = client.addEventListener(receiver.receive)
 
       callbacks.onDispatch?.()
       void client
@@ -759,10 +772,7 @@ async function chatGatewayWs(
             beforeDispatch: options.beforeDispatch }
         )
         .then(({ payload }) => {
-          if (payload && typeof payload.runId === 'string') {
-            activeRunId = payload.runId
-            callbacks.onRunId?.(payload.runId)
-          }
+          if (!settled) receiver.acknowledge(payload?.runId)
         })
         .catch((err) => {
           const msg = formatErrorMessage(err)
@@ -776,9 +786,7 @@ async function chatGatewayWs(
     options,
     (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
       const issued = extractIssuedAuth(helloPayload)
-      let activeRunId: string | null = null
-      let latestText = ''
-
+      const receiver = createChatReceiver(sessionKey, startedAt, issued, callbacks, resolve, reject)
       setMessageHandler((frame) => {
         if (frame.type === 'res' && frame.id === chatReqId) {
           if (!frame.ok) {
@@ -794,61 +802,10 @@ async function chatGatewayWs(
             )
             return
           }
-          if (frame.payload && typeof frame.payload.runId === 'string') {
-            activeRunId = frame.payload.runId
-            callbacks.onRunId?.(frame.payload.runId)
-          }
+          receiver.acknowledge(frame.payload?.runId)
           return
         }
-
-        if (frame.type !== 'event') return
-        if (frame.event !== 'chat' && frame.event !== 'chat.stream') return
-
-        const payload = frame.payload ?? {}
-        const eventRunId = typeof payload.runId === 'string' ? payload.runId : null
-        if (activeRunId && eventRunId && eventRunId !== activeRunId) return
-
-        const state = typeof payload.state === 'string' ? payload.state : ''
-        const messageObj =
-          payload.message && typeof payload.message === 'object'
-            ? (payload.message as Record<string, unknown>)
-            : null
-        const messageText = messageObj ? extractTextFromContent(messageObj.content) : ''
-
-        if (messageText) {
-          latestText = messageText
-        } else if (typeof payload.deltaText === 'string' && payload.deltaText.length > 0) {
-          latestText = payload.replace ? payload.deltaText : `${latestText}${payload.deltaText}`
-        } else if (typeof payload.delta === 'string' && payload.delta.length > 0) {
-          latestText += payload.delta
-        } else if (typeof payload.text === 'string' && payload.text.length > 0) {
-          latestText = payload.text
-        }
-
-        if (state === 'delta' || frame.event === 'chat.stream') {
-          if (latestText) callbacks.onDelta?.(latestText)
-          return
-        }
-
-        if (state === 'final' || state === 'done') {
-          resolve({
-            text: latestText.trim() || '（OpenClaw 返回了空回复）',
-            protocol: 'gateway-ws',
-            latencyMs: Date.now() - startedAt,
-            ...issued
-          })
-          return
-        }
-
-        if (state === 'error' || state === 'aborted') {
-          const errText =
-            typeof payload.errorMessage === 'string'
-              ? payload.errorMessage
-              : typeof payload.error === 'string'
-                ? payload.error
-                : `OpenClaw 回复中断（${state}）`
-          reject(new OpenClawError('server', errText))
-        }
+        receiver.receive(frame)
       })
 
       const sendFrame = {

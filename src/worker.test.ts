@@ -2148,3 +2148,32 @@ test('legacy credentials stay unbound and a changed host sees no device grants a
     await worker.deactivate()
   }
 })
+
+test('chat waits for the acknowledged run and matching session on both socket paths', async () => {
+  const { PersistentGatewayClient } = await import('./gateway-session')
+  for (const persistent of [false, true]) {
+    const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+      if (frame.method === 'connect') emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      if (frame.method !== 'chat.send') return
+      const chat = (runId: string, sessionKey: string, text: string, state = 'final') =>
+        emit({ type: 'event', event: 'chat', payload: { runId, sessionKey, text, state } })
+      chat('wrong', 'main', 'foreign')
+      chat('correct', 'main', 'partial', 'delta')
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'correct' } })
+      chat('correct', 'other', 'wrong session')
+      chat('', 'main', 'unknown')
+      chat('correct', 'main', 'right')
+    })
+    const client = persistent ? new PersistentGatewayClient({}, WebSocketImpl) : undefined
+    const deltas: string[] = []
+    try {
+      const result = await sendOpenClawChat({ serverUrl: 'wss://ws.test', sessionKey: 'main',
+        model: 'test', protocol: 'gateway-ws', WebSocketImpl, persistentClient: client, timeoutMs: 500 },
+        [], 'hello', undefined, { onDelta: text => deltas.push(text) })
+      assert.equal(result.text, 'right')
+      assert.deepEqual(deltas, ['partial'])
+    } finally {
+      client?.dispose()
+    }
+  }
+})
