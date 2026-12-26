@@ -1,6 +1,6 @@
 # Git 提交与版本发布规范（Workflow）
 
-> **核心纪律：每一个小功能写完必须立即 Git 提交；每完成一个版本里程碑，必须推送至 GitHub 仓库并发布 Release。**
+> 每个小功能验证后立即在本地提交。推送前核对文档，完成版本里程碑后发布 GitHub Release。安全边界与豁免见 [AGENTS.md 第 3.4 节](../AGENTS.md)。
 
 ---
 
@@ -8,7 +8,7 @@
 
 每完成一个独立、可验证的小改动（单个功能点、一个 Bug 修复、一篇文档、一项配置），立即执行提交：
 
-1. 检查变更范围，确认无敏感信息与临时文件：
+1. 按 [AGENTS.md 第 3.5 节](../AGENTS.md) 完成验证。检查变更范围，确认无敏感信息与临时文件：
    ```bash
    git status
    git diff --stat
@@ -16,6 +16,8 @@
 2. 仅暂存与当前小功能相关的文件：
    ```bash
    git add <files>
+   git diff --cached
+   git diff --cached --check
    ```
 3. 使用 **Conventional Commits** 格式提交：
    ```bash
@@ -35,44 +37,47 @@
 
 ---
 
-## 2. 版本号约定（SemVer）
+## 2. 每次推送前核对文档
 
-格式为 `vMAJOR.MINOR.PATCH`：
-
-- `v0.1.0`：项目初始化、品牌资产与规范文档
-- `v0.x.0`：早期迭代，每完成一组明确的小里程碑递增次版本号
-- `v0.x.y`：针对已发布版本的缺陷修复或小幅文档修正
-- `v1.0.0`：OpenClaw ↔ Orca 核心链路稳定可用
+检查 [README](../README.md)、[项目文档](./) 和涉及的 [OpenClaw 技能模板](../skills/clawca-orca/SKILL.md)。用户可见的行为、配置和命令变更必须先单独提交对应文档。纯内部重构且文档仍准确时，在最终回复中说明「已核对 README 与项目文档，无需更新」。
 
 ---
 
 ## 3. 版本发布流程（推送 GitHub + 创建 Release）
 
-每当一个版本里程碑收口时，按以下步骤执行：
+积累一组相关改动（通常 2–5 个提交）、完成阶段目标或用户要求发版时，按以下步骤执行。下文的 `vX.Y.Z` 和说明文件路径须替换为实际值。
 
-1. **确认状态干净且验证通过**：
+1. **核对工作区、测试和版本占用情况**。对当前版本和目标版本分别检查，网络或权限错误不能视为版本可用。
    ```bash
    git status
+   git tag --list vX.Y.Z
+   git ls-remote --tags origin refs/tags/vX.Y.Z
+   gh release view vX.Y.Z
    ```
-2. **更新 `CHANGELOG.md`**：
-   将 `[Unreleased]` 中的条目整理到新版本章节（如 `## [0.2.0] - YYYY-MM-DD`），并提交：
+2. **单独提交版本号**。按 SemVer 升级，修复升 patch，兼容新功能升 minor，破坏性变更升 major。同步修改插件清单的 `version` 与协议中的 `CLAWCA_VERSION`，验证后提交。
+   ```bash
+   git add orca-plugin.json src/protocol.ts
+   git commit -m "chore(release): bump version to vX.Y.Z"
+   ```
+3. **整理发布说明**。按新增、修复、优化等类别整理上次发布以来的变更，更新 `CHANGELOG.md`，将本版内容另存为仓库外的发布说明文件。
    ```bash
    git add CHANGELOG.md
-   git commit -m "chore(release): prepare v0.2.0"
+   git commit -m "docs(release): prepare notes for vX.Y.Z"
    ```
-3. **打注释标签并推送到 GitHub**：
+4. **核对权限和发布条目**。确认测试通过、工作区干净、版本与提交号正确后，创建带注释标签并推送。
    ```bash
-   git tag -a v0.2.0 -m "Clawca v0.2.0"
+   orca plugin inspect . --json
+   orca plugin release-entry . --json
+   git status
+   git tag -a vX.Y.Z -m "Clawca vX.Y.Z"
    git push origin main --follow-tags
    ```
-4. **发布 GitHub Release**：
+5. **发布 GitHub Release**。如有自动发布工作流，确认其成功生成 Release。否则运行以下命令。
    ```bash
-   gh release create v0.2.0 \
-     --title "Clawca v0.2.0" \
-     --notes "简明列出本版本新增功能、修复与破坏性变更（或使用 --notes-file）"
+   gh release create vX.Y.Z --verify-tag --title "Clawca vX.Y.Z" --notes-file /path/to/release-notes.md
    ```
-   - 如本版本产出二进制包、压缩包或插件包，可在命令末尾附上文件路径一并上传。
-   - 若本机网络需要代理（如本地 `127.0.0.1:7890`），在执行 `gh` / `git push` 前设置 `HTTPS_PROXY` 环境变量即可。
+   - Clawca 直接从 Git 标签安装。如有额外构建产物，随 Release 上传。发布后用 `gh release view vX.Y.Z` 核对发布状态，并确认远端标签指向发布提交。
+   - 若网络需要代理，在本机设置 `HTTPS_PROXY`，不要将个人配置提交到仓库。
 
 ---
 
