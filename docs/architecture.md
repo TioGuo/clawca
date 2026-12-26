@@ -131,9 +131,11 @@ flowchart LR
 
 `src/node-session.ts` 在 Orca 后台 `trusted-worker` 中建立独立的 OpenClaw Gateway `role: "node"` 长连接（`client.id: "node-host"`、`mode: "node"`、`caps: ["orca"]`），与 `operator` 聊天通道解耦：
 
-- **独立设备身份与配对**：Node 角色使用独立的 Ed25519 密钥对（`openclaw.nodeDeviceIdentity`）与设备凭据（`openclaw.nodeDeviceToken`），支持复用 Gateway Token 或通过「Node 设置码」单独配对，并在面板提供 `gateway.nodes.commands.allow` 白名单一键复制。
+- **独立设备身份与配对**：Node 角色使用独立的 Ed25519 密钥对（`openclaw.nodeDeviceIdentity`）与设备凭据（按服务器地址隔离），支持复用 Gateway Token 或通过「Node 设置码」单独配对，并在面板提供 `gateway.nodes.commands.allow` 白名单一键复制。
 - **受控 `orca.*` 命令路由**：仅暴露 `orca.status`、`orca.list_projects`、`orca.list_agents`、`orca.spawn_agent`、`orca.send_agent`、`orca.read_agent`、`orca.subscribe_agent`、`orca.unsubscribe_agent`、`orca.close_agent`，拒绝任意未声明命令；收到 `node.invoke.request` 后校验 `godMode` 与会话归属，并通过 `node.invoke.result` 返回 `payloadJSON` 或结构化 `error`（`APPROVAL_REQUIRED` / `NODE_DISABLED` / `UNKNOWN_COMMAND` / `ACTION_FAILED`）。
 - **默认关闭与即时急停**：默认 `nodeEnabled: false`，开启「紧急停止」时立即断开 Node 长连接，并按服务器隔离记录最近远程调用审计日志。
+
+Gateway Token、聊天和 Node 设备令牌以及设备权限范围按完整服务器地址的 SHA-256 摘要分开存取。握手回调使用建连时的地址写入。宿主直接修改地址时断开旧连接，旧版未绑定地址的令牌保留在原加密存储中，不参与鉴权。设备身份密钥继续按角色复用。
 
 ## v0.11.0 的 Node 主动事件推送与 Orca 定时自动化编排
 
