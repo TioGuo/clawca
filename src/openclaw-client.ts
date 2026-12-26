@@ -307,6 +307,7 @@ async function runEphemeralGatewaySession<T>(
     throw new OpenClawError('protocol', '当前运行时不支持 WebSocket，请切换为 OpenAI HTTP 模式')
   }
 
+  if (options.signal?.aborted) throw new OpenClawError('timeout', '请求已取消')
   const wsUrl = deriveWsUrl(options.serverUrl)
   const connectId = randomId('connect')
 
@@ -314,6 +315,7 @@ async function runEphemeralGatewaySession<T>(
     let settled = false
     let connected = false
     let connectSent = false
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
     let challengeTimer: ReturnType<typeof setTimeout> | null = null
     let extraHandler: ((frame: GatewayFrame) => void) | null = null
 
@@ -356,7 +358,7 @@ async function runEphemeralGatewaySession<T>(
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    const timeoutTimer = setTimeout(() => {
+    timeoutTimer = setTimeout(() => {
       reject(
         new OpenClawError(
           'timeout',
@@ -1004,7 +1006,7 @@ async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs: number,
   externalSignal?: AbortSignal
-): Promise<Response> {
+): Promise<{ ok: boolean; status: number; bodyText: string }> {
   const controller = new AbortController()
   const onAbort = () => controller.abort()
   if (externalSignal?.aborted) {
@@ -1013,8 +1015,24 @@ async function fetchWithTimeout(
   externalSignal?.addEventListener('abort', onAbort, { once: true })
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal })
+    // fetch resolves at headers. Keep both abort sources active until the body is consumed.
+    const response = await fetchImpl(url, { ...init, signal: controller.signal })
+    const { ok, status } = response
+    let bodyText = ''
+    if (init.method === 'POST' && ![401, 403, 404, 405].includes(status)) {
+      // A custom fetch adapter may return a stream detached from the request signal.
+      controller.signal.throwIfAborted()
+      const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+      })
+      bodyText = await Promise.race([response.text(), aborted])
+    } else {
+      void response.body?.cancel().catch(() => {})
+    }
+    controller.signal.throwIfAborted()
+    return { ok, status, bodyText }
   } catch (err) {
+    if (externalSignal?.aborted) throw new OpenClawError('timeout', '请求已取消')
     if (controller.signal.aborted) {
       throw new OpenClawError('timeout', `HTTP 请求超时（${Math.round(timeoutMs / 1000)}s）`)
     }
@@ -1158,7 +1176,7 @@ async function chatOpenAiHttp(
     )
   }
   if (!res.ok) {
-    const bodyText = (await res.text().catch(() => '')).slice(0, 240)
+    const bodyText = res.bodyText.slice(0, 240)
     throw new OpenClawError(
       'server',
       `OpenClaw HTTP 返回 ${res.status}${bodyText ? `：${bodyText}` : ''}`
@@ -1167,7 +1185,7 @@ async function chatOpenAiHttp(
 
   let json: Record<string, unknown>
   try {
-    json = (await res.json()) as Record<string, unknown>
+    json = JSON.parse(res.bodyText) as Record<string, unknown>
   } catch {
     throw new OpenClawError('protocol', 'OpenClaw HTTP 返回了非 JSON 响应')
   }
@@ -1190,6 +1208,7 @@ async function chatOpenAiHttp(
 }
 
 export async function pingOpenClaw(options: OpenClawClientOptions): Promise<PingResult> {
+  if (options.signal?.aborted) throw new OpenClawError('timeout', '请求已取消')
   normalizeBaseUrl(options.serverUrl)
   if (options.protocol === 'gateway-ws') {
     return await pingGatewayWs(options)
@@ -1206,7 +1225,7 @@ export async function pingOpenClaw(options: OpenClawClientOptions): Promise<Ping
   try {
     return await first(options)
   } catch (firstErr) {
-    if (firstErr instanceof OpenClawError && firstErr.code === 'auth') {
+    if (options.signal?.aborted || (firstErr instanceof OpenClawError && firstErr.code === 'auth')) {
       throw firstErr
     }
     try {
@@ -1230,6 +1249,7 @@ export async function sendOpenClawChat(
   attachments?: readonly ChatAttachmentInput[],
   callbacks: SendChatCallbacks = {}
 ): Promise<ChatResult> {
+  if (options.signal?.aborted) throw new OpenClawError('timeout', '请求已取消')
   normalizeBaseUrl(options.serverUrl)
   const cleanText = text.trim()
   const hasAttachments = Boolean(attachments && attachments.length > 0)

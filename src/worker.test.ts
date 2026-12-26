@@ -2252,3 +2252,40 @@ test('polling retries failed reports and concurrent events do not duplicate deli
     await worker.deactivate()
   }
 })
+
+test('pre-cancelled chat never opens a gateway socket', async () => {
+  const { WebSocketImpl, getCreatedCount } = createMockWebSocketClass(() => {})
+  await assert.rejects(sendOpenClawChat({
+    serverUrl: 'wss://cancel.test', sessionKey: 'main', model: 'test', timeoutMs: 500,
+    protocol: 'gateway-ws', signal: AbortSignal.abort(), WebSocketImpl
+  }, [], 'cancelled'), /请求已取消/)
+  assert.equal(getCreatedCount(), 0)
+})
+
+test('HTTP timeout and cancellation cover slow success and error response bodies', async () => {
+  for (const status of [200, 503]) {
+    for (const cancel of [false, true]) {
+      const user = new AbortController()
+      let aborted = false
+      const fetchImpl: typeof fetch = async (_, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const fallback = setTimeout(() => controller.close(), 250)
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(fallback)
+              aborted = true
+              controller.error(new Error('aborted stream'))
+            }, { once: true })
+          }
+        })
+        if (cancel) setTimeout(() => user.abort(), 5)
+        return new Response(stream, { status })
+      }
+      await assert.rejects(sendOpenClawChat({
+        serverUrl: 'https://slow.test', sessionKey: 'main', model: 'test', protocol: 'openai-http',
+        timeoutMs: cancel ? 500 : 25, signal: user.signal, fetchImpl
+      }, [], 'hello'), cancel ? /请求已取消/ : /HTTP 请求超时/)
+      assert.equal(aborted, true)
+    }
+  }
+})
