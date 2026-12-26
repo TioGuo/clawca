@@ -66,6 +66,26 @@ export type TeamState = {
   pendingActions: PendingGodAction[]
 }
 
+export type NodeConnectionStatus = 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'pairing' | 'error'
+
+export type NodeInvokeLogEntry = {
+  id: string
+  command: string
+  status: 'ok' | 'approval_required' | 'error'
+  summary: string
+  at: number
+}
+
+export type NodeState = {
+  enabled: boolean
+  status: NodeConnectionStatus
+  detail: string
+  nodeDeviceIdShort: string | null
+  hasNodeDeviceToken: boolean
+  commands: string[]
+  recentInvokes: NodeInvokeLogEntry[]
+}
+
 export type ClawcaConfigView = {
   serverUrl: string
   protocol: OpenClawProtocol
@@ -177,6 +197,7 @@ export type ClawcaSnapshot = {
   workspace: OrcaWorkspaceContext | null
   history: HistoryMeta
   team: TeamState
+  node: NodeState
 }
 
 declare module 'orca' {
@@ -213,6 +234,10 @@ declare module 'orca' {
       input: { agentId: string; prompt: string; now?: boolean }
       output: { ok: boolean; detail: string; snapshot: ClawcaSnapshot }
     }
+    'clawca.setNodeEnabled': { input: { enabled: boolean }; output: ClawcaSnapshot }
+    'clawca.pairNodeWithSetupCode': { input: { setupCode: string }; output: ClawcaSnapshot }
+    'clawca.clearNodeToken': { output: ClawcaSnapshot }
+    'clawca.reconnectNode': { output: ClawcaSnapshot }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {

@@ -129,6 +129,13 @@
           "审批执行（每条指令由我确认）",
           "全自动 God 模式（自动执行并回传结果）"
         ]
+      },
+      {
+        "key": "nodeEnabled",
+        "title": "启用 OpenClaw Node 远程直控",
+        "description": "以原生 role=node 角色连接云端 OpenClaw Gateway，支持离线/无弹窗手机端直控本机 Orca",
+        "type": "boolean",
+        "default": false
       }
     ]
   },
