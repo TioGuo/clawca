@@ -68,6 +68,7 @@ import {
   discoverLocalAgents,
   executeGodCommand,
   formatGodExecutionFeedback,
+  listOrcaAutomations,
   matchesAgentTarget,
   queuePendingGodCommands,
   readChatAgentLatestReply,
@@ -640,6 +641,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     const approving = new Set<string>()
     let nodeStatus: NodeConnectionStatus = 'disabled'
     let nodeDetail = '未启用 OpenClaw Node 远程直控（开启后可从手机/其他会话免弹窗直控本机 Orca）'
+    let nodeEventsSentCount = 0
+    let nodeLastEventSentAt: number | null = null
     const teamEnabled = async (epoch: number) =>
       (await orca.settings.get()).godMode !== 'off' && epoch === teamEpoch
 
@@ -684,8 +687,20 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         nodeDeviceIdShort: nodeIdentity ? nodeIdentity.deviceId.slice(0, 12) : null,
         hasNodeDeviceToken: Boolean(nodeDeviceToken && nodeDeviceToken.trim().length > 0),
         commands: [...ORCA_NODE_COMMANDS],
-        recentInvokes
+        recentInvokes,
+        eventsSentCount: nodeEventsSentCount,
+        lastEventSentAt: nodeLastEventSentAt
       }
+    }
+
+    const emitNodeEvent = (event: string, payload: Record<string, unknown>): boolean => {
+      if (!nodeClient.isConnected()) return false
+      const ok = nodeClient.sendEvent(event, payload)
+      if (ok) {
+        nodeEventsSentCount += 1
+        nodeLastEventSentAt = Date.now()
+      }
+      return ok
     }
 
     const handleNodeInvoke = async (req: NodeInvokeRequest): Promise<NodeInvokeResponse> => {
@@ -751,7 +766,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       const isReadOnly =
         cmd.action === 'list_projects' ||
         cmd.action === 'list_agents' ||
-        cmd.action === 'read_agent'
+        cmd.action === 'read_agent' ||
+        cmd.action === 'list_automations'
 
       if (!isReadOnly && godMode === 'approve') {
         await queuePendingGodCommands(orca, [cmd], view.sessionKey)
@@ -781,6 +797,19 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           if (info.issuedDeviceToken) {
             void orca.secrets.set(NODE_DEVICE_TOKEN_SECRET_KEY, info.issuedDeviceToken)
           }
+          void (async () => {
+            const team = await readTeamState(orca)
+            const activeAgents = team.agents.filter((a) => a.state !== 'closed')
+            emitNodeEvent('orca.node.ready', {
+              displayName: 'Clawca Node (Orca)',
+              platform: typeof process !== 'undefined' && process.platform ? process.platform : 'node',
+              godMode: team.godMode,
+              commands: [...ORCA_NODE_COMMANDS],
+              activeAgentCount: activeAgents.length,
+              subscribedAgentCount: activeAgents.filter((a) => a.subscribed).length,
+              sentAtMs: Date.now()
+            })
+          })()
         },
         onStatus: (state: NodeLifecycleStatus, detail?: string) => {
           nodeStatus = state
@@ -1443,7 +1472,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             .map((item) => [item.paneKey, item])
         )
 
-        const reportsToSend: Array<{ sessionKey: string; report: string }> = []
+        const reportsToSend: Array<{
+          sessionKey: string
+          report: string
+          eventPayload: Record<string, unknown>
+        }> = []
         let changed = false
         const currentAgents = await readManagedAgents(orca)
         const nextAgents = [...currentAgents]
@@ -1505,7 +1538,20 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               changed = true
               reportsToSend.push({
                 sessionKey: item.sessionKey,
-                report: formatChatSubscriptionReport(updatedRecord, nextState, readRes.replyText)
+                report: formatChatSubscriptionReport(updatedRecord, nextState, readRes.replyText),
+                eventPayload: {
+                  agentId: updatedRecord.terminalId,
+                  kind: 'chat',
+                  agent: updatedRecord.agent,
+                  title: updatedRecord.title ?? null,
+                  projectName: updatedRecord.projectName,
+                  workspaceName: updatedRecord.workspaceName,
+                  state: nextState,
+                  output: readRes.replyText,
+                  serverUrl: updatedRecord.serverUrl,
+                  sessionKey: updatedRecord.sessionKey,
+                  sentAtMs: Date.now()
+                }
               })
             } else if (live.updatedAt !== null && live.updatedAt !== item.lastReportedStateAt) {
               updatedRecord = {
@@ -1526,6 +1572,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
         for (const pending of reportsToSend) {
           if (!(await teamEnabled(epoch))) return
+          emitNodeEvent('orca.agent.status', pending.eventPayload)
           await sendInternalTurnToOpenClaw(pending.report, pending.sessionKey, 0).catch(() => {})
         }
       } finally {
@@ -1876,6 +1923,50 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return snapshot
     })
 
+    orca.panels.handle('clawca.listAutomations', async () => {
+      return await listOrcaAutomations(orca)
+    })
+
+    orca.panels.handle(
+      'clawca.toggleAutomation',
+      async ({ automationId, enabled }: { automationId: string; enabled: boolean }) => {
+        if (!orca.host.has('automation.update')) {
+          return {
+            ok: false,
+            reason: 'unavailable',
+            automations: (await listOrcaAutomations(orca)).automations
+          }
+        }
+        const res = await orca.host.call('automation.update', { automationId, enabled })
+        const { automations } = await listOrcaAutomations(orca)
+        return {
+          ok: Boolean(res.updated),
+          ...(res.reason ? { reason: res.reason } : {}),
+          automations
+        }
+      }
+    )
+
+    orca.panels.handle(
+      'clawca.deleteAutomation',
+      async ({ automationId }: { automationId: string }) => {
+        if (!orca.host.has('automation.delete')) {
+          return {
+            ok: false,
+            reason: 'unavailable',
+            automations: (await listOrcaAutomations(orca)).automations
+          }
+        }
+        const res = await orca.host.call('automation.delete', { automationId })
+        const { automations } = await listOrcaAutomations(orca)
+        return {
+          ok: Boolean(res.deleted),
+          ...(res.reason ? { reason: res.reason } : {}),
+          automations
+        }
+      }
+    )
+
     orca.panels.handle('clawca.syncTeamProtocol', async (_input, { signal }) => {
       const { view } = await readConfig(orca)
       if (!view.serverUrl) return await buildSnapshot()
@@ -2112,7 +2203,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         if (matched.length === 0) return
 
         const nextState = event.state
-        const reportsToSend: Array<{ sessionKey: string; report: string }> = []
+        const reportsToSend: Array<{
+          sessionKey: string
+          report: string
+          eventPayload: Record<string, unknown>
+        }> = []
         let updated = agents
 
         for (const target of matched) {
@@ -2163,25 +2258,58 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           )
 
           if (willReport && (await teamEnabled(epoch))) {
-            const report = isChat
-              ? formatChatSubscriptionReport(target, nextState, chatReplyText)
-              : await (async () => {
-                  const tail = await readTerminalOutputById(orca, target.terminalId, 45)
-                  return [
-                    '[Clawca 订阅智能体消息]',
-                    `- terminalId：${target.terminalId}`,
-                    `- 智能体：${target.agent}`,
-                    target.projectName ? `- 项目：${target.projectName}` : null,
-                    target.workspaceName ? `- 工作区：${target.workspaceName}` : null,
-                    `- 最新状态：${nextState}`,
-                    tail.output
-                      ? `- 终端最后 ${tail.lineCount} 行输出：\n\`\`\`text\n${tail.output}\n\`\`\``
-                      : '- 终端输出：（无新输出）'
-                  ]
-                    .filter(Boolean)
-                    .join('\n')
-                })()
-            reportsToSend.push({ sessionKey: target.sessionKey, report })
+            if (isChat) {
+              reportsToSend.push({
+                sessionKey: target.sessionKey,
+                report: formatChatSubscriptionReport(target, nextState, chatReplyText),
+                eventPayload: {
+                  agentId: target.terminalId,
+                  kind: 'chat',
+                  agent: target.agent,
+                  title: target.title ?? null,
+                  projectName: target.projectName,
+                  workspaceName: target.workspaceName,
+                  state: nextState,
+                  output: chatReplyText,
+                  serverUrl: target.serverUrl,
+                  sessionKey: target.sessionKey,
+                  sentAtMs: Date.now()
+                }
+              })
+            } else {
+              const tail = await readTerminalOutputById(orca, target.terminalId, 45)
+              const report = [
+                '[Clawca 订阅智能体消息]',
+                `- terminalId：${target.terminalId}`,
+                `- 智能体：${target.agent}`,
+                target.projectName ? `- 项目：${target.projectName}` : null,
+                target.workspaceName ? `- 工作区：${target.workspaceName}` : null,
+                `- 最新状态：${nextState}`,
+                tail.output
+                  ? `- 终端最后 ${tail.lineCount} 行输出：\n\`\`\`text\n${tail.output}\n\`\`\``
+                  : '- 终端输出：（无新输出）'
+              ]
+                .filter(Boolean)
+                .join('\n')
+              reportsToSend.push({
+                sessionKey: target.sessionKey,
+                report,
+                eventPayload: {
+                  agentId: target.terminalId,
+                  kind: 'terminal',
+                  agent: target.agent,
+                  title: target.title ?? null,
+                  projectName: target.projectName,
+                  workspaceName: target.workspaceName,
+                  state: nextState,
+                  output: tail.output,
+                  lineCount: tail.lineCount,
+                  serverUrl: target.serverUrl,
+                  sessionKey: target.sessionKey,
+                  sentAtMs: Date.now()
+                }
+              })
+            }
           }
         }
 
@@ -2190,6 +2318,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
 
         for (const pending of reportsToSend) {
           if (!(await teamEnabled(epoch))) return
+          emitNodeEvent('orca.agent.status', pending.eventPayload)
           await sendInternalTurnToOpenClaw(pending.report, pending.sessionKey, 0).catch(() => {})
         }
       })()

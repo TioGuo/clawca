@@ -18,6 +18,7 @@ import type {
   GodMode,
   ManagedAgentKind,
   ManagedAgentRecord,
+  OrcaAutomationSummary,
   PendingGodAction,
   TeamState
 } from './protocol'
@@ -588,6 +589,37 @@ export async function sendFollowUpToManagedAgent(
   }
 }
 
+export async function listOrcaAutomations(
+  orca: OrcaWorkerApi
+): Promise<{ automations: OrcaAutomationSummary[]; supported: boolean }> {
+  if (!orca.host.has('automation.list')) {
+    return { automations: [], supported: false }
+  }
+  const res = await orca.host.call('automation.list', {})
+  const list = Array.isArray(res?.automations) ? res.automations : []
+  const mapped: OrcaAutomationSummary[] = list.map((item) => ({
+    id: item.id,
+    name: item.name,
+    agent: item.agent,
+    promptPreview: item.prompt.slice(0, 140),
+    projectId: item.projectId ?? null,
+    workspaceId: item.workspaceId ?? null,
+    schedule: item.schedule ?? null,
+    timezone: item.timezone,
+    enabled: Boolean(item.enabled),
+    nextRunAt: item.nextRunAt ?? null,
+    lastRunAt: item.lastRunAt ?? null,
+    createdByThisPlugin: Boolean(item.createdByThisPlugin)
+  }))
+  mapped.sort(
+    (a, b) =>
+      Number(b.createdByThisPlugin) - Number(a.createdByThisPlugin) ||
+      Number(b.enabled) - Number(a.enabled) ||
+      a.name.localeCompare(b.name)
+  )
+  return { automations: mapped, supported: true }
+}
+
 export async function buildTeamBriefText(orca: OrcaWorkerApi): Promise<string> {
   let projects: Array<{ id: string; name: string; path: string }> = []
   let workspaces: Array<{ id: string; name: string; project: string | null; branch: string | null }> =
@@ -983,6 +1015,139 @@ export async function executeGodCommand(
         cmd.prompt,
         Boolean(cmd.now)
       )
+    }
+
+    case 'list_automations': {
+      const { automations, supported } = await listOrcaAutomations(orca)
+      if (!supported) {
+        throw new Error('当前 Orca 版本或权限不支持读取定时自动化')
+      }
+      return {
+        ok: true,
+        action: 'list_automations',
+        automations
+      }
+    }
+
+    case 'create_automation': {
+      if (!orca.host.has('automation.create')) {
+        throw new Error('当前 Orca 版本或权限不支持创建定时自动化')
+      }
+      const projects = orca.host.has('project.list')
+        ? ((await orca.host.call('project.list', {}))?.projects ?? [])
+        : []
+      const workspaces = orca.host.has('workspace.list')
+        ? ((await orca.host.call('workspace.list', {}))?.workspaces ?? [])
+        : []
+
+      let projectId: string | undefined = cmd.projectId
+      let hostId: string | undefined
+      let workspaceId: string | undefined = cmd.workspaceId
+
+      if (cmd.workspaceId) {
+        const ws = workspaces.find((w) => w.id === cmd.workspaceId)
+        if (!ws) {
+          throw new Error('指定的工作区不存在，请先调用 list_projects 确认 workspaceId')
+        }
+        workspaceId = ws.id
+        if (ws.projectId && !projectId) projectId = ws.projectId
+        if (ws.hostId) hostId = ws.hostId
+      }
+
+      if (cmd.projectId || cmd.projectName) {
+        const candidates = projects.filter(
+          (p) =>
+            !p.hidden &&
+            (!cmd.projectId || p.id === cmd.projectId) &&
+            (!cmd.projectName || p.name.toLowerCase() === cmd.projectName.toLowerCase())
+        )
+        if (candidates.length !== 1) {
+          throw new Error('目标项目不存在、重名或标识不一致，请先调用 list_projects 确认 projectId')
+        }
+        const project = candidates[0]!
+        if (workspaceId) {
+          const ws = workspaces.find((w) => w.id === workspaceId)
+          if (ws && ws.projectId && ws.projectId !== project.id) {
+            throw new Error('指定工作区不属于目标项目')
+          }
+        }
+        projectId = project.id
+        if (project.hostId) hostId = project.hostId
+      }
+
+      if ((await orca.settings.get()).godMode === 'off') throw new Error('军团已关闭')
+      const created = await orca.host.call('automation.create', {
+        name: cmd.name,
+        prompt: cmd.prompt,
+        agent: cmd.agent,
+        schedule: cmd.schedule,
+        ...(projectId ? { projectId } : {}),
+        ...(hostId ? { hostId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(cmd.timezone ? { timezone: cmd.timezone } : {}),
+        ...(typeof cmd.enabled === 'boolean' ? { enabled: cmd.enabled } : {})
+      })
+      return {
+        ok: true,
+        action: 'create_automation',
+        automationId: created.automationId,
+        name: cmd.name,
+        agent: cmd.agent,
+        schedule: cmd.schedule,
+        projectId: projectId ?? null,
+        workspaceId: workspaceId ?? null
+      }
+    }
+
+    case 'update_automation': {
+      if (!orca.host.has('automation.update') || !orca.host.has('automation.list')) {
+        throw new Error('当前 Orca 版本或权限不支持修改定时自动化')
+      }
+      const listed = await listOrcaAutomations(orca)
+      const target = listed.automations.find((item) => item.id === cmd.automationId)
+      if (!target) {
+        throw new Error('未找到指定的定时自动化任务')
+      }
+      if (!target.createdByThisPlugin) {
+        throw new Error('远程指令仅允许修改由 Clawca 创建的定时自动化，其他任务请在 Orca 中手动调整')
+      }
+      const res = await orca.host.call('automation.update', {
+        automationId: cmd.automationId,
+        ...(cmd.name !== undefined ? { name: cmd.name } : {}),
+        ...(cmd.prompt !== undefined ? { prompt: cmd.prompt } : {}),
+        ...(cmd.schedule !== undefined ? { schedule: cmd.schedule } : {}),
+        ...(cmd.timezone !== undefined ? { timezone: cmd.timezone } : {}),
+        ...(cmd.enabled !== undefined ? { enabled: cmd.enabled } : {})
+      })
+      return {
+        ok: Boolean(res.updated),
+        action: 'update_automation',
+        automationId: cmd.automationId,
+        updated: Boolean(res.updated),
+        ...(res.reason ? { reason: res.reason } : {})
+      }
+    }
+
+    case 'delete_automation': {
+      if (!orca.host.has('automation.delete') || !orca.host.has('automation.list')) {
+        throw new Error('当前 Orca 版本或权限不支持删除定时自动化')
+      }
+      const listed = await listOrcaAutomations(orca)
+      const target = listed.automations.find((item) => item.id === cmd.automationId)
+      if (!target) {
+        throw new Error('未找到指定的定时自动化任务')
+      }
+      if (!target.createdByThisPlugin) {
+        throw new Error('远程指令仅允许删除由 Clawca 创建的定时自动化，其他任务请在 Orca 中手动删除')
+      }
+      const res = await orca.host.call('automation.delete', { automationId: cmd.automationId })
+      return {
+        ok: Boolean(res.deleted),
+        action: 'delete_automation',
+        automationId: cmd.automationId,
+        deleted: Boolean(res.deleted),
+        ...(res.reason ? { reason: res.reason } : {})
+      }
     }
   }
 }
