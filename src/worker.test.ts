@@ -2662,3 +2662,90 @@ test('listModels and setSessionOptions patch Gateway session and pass thinking o
     await worker.deactivate()
   }
 })
+
+test('custom command templates load defaults, persist updates, and allow clearing', async () => {
+  const host = mockHost({ settings: { serverUrl: 'wss://tpl.test' } })
+  const worker = await mountWorker({ default: createWorkerActivator(), deactivate }, { host })
+  try {
+    const initial = await worker.request('clawca.state')
+    assert.ok(Array.isArray(initial.templates) && initial.templates.length === 4)
+
+    const updated = await worker.request('clawca.saveTemplates', {
+      templates: [
+        { id: 'custom-1', title: '巡检日志', prompt: '查看最近错误日志', autoSend: true, createdAt: 100 },
+        { id: 'empty-ignored', title: '   ', prompt: 'ignored', createdAt: 101 }
+      ]
+    })
+    assert.equal(updated.templates?.length, 1)
+    assert.equal(updated.templates?.[0]?.id, 'custom-1')
+    assert.equal(updated.templates?.[0]?.autoSend, true)
+
+    const cleared = await worker.request('clawca.saveTemplates', { templates: [] })
+    assert.deepEqual(cleared.templates, [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('multi-workspace batch tasks list workspaces, dispatch in parallel, and respect emergency stop', async () => {
+  let spawnCount = 0
+  const host = mockHost({
+    settings: { serverUrl: 'wss://batch.test', godMode: 'auto' },
+    results: {
+      'project.list': () => ({
+        projects: [
+          { id: 'proj-a', name: 'Alpha', kind: 'git', path: '/a', hidden: false, hostId: 'local' },
+          { id: 'proj-b', name: 'Beta', kind: 'git', path: '/b', hidden: false, hostId: 'local' },
+          { id: 'proj-h', name: 'Hidden', kind: 'git', path: '/h', hidden: true, hostId: 'local' }
+        ],
+        truncated: false
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          { id: 'ws-a', name: 'main', projectId: 'proj-a', project: 'Alpha', branch: 'main', kind: 'worktree', hostId: 'local', path: '/a' },
+          { id: 'ws-b', name: 'dev', projectId: 'proj-b', project: 'Beta', branch: 'dev', kind: 'worktree', hostId: 'local', path: '/b' },
+          { id: 'ws-h', name: 'secret', projectId: 'proj-h', project: 'Hidden', branch: 'main', kind: 'worktree', hostId: 'local', path: '/h' }
+        ],
+        truncated: false
+      }),
+      'agent.launch': (params: { workspaceId?: string }) => {
+        spawnCount++
+        return {
+          terminalId: `term-batch-${spawnCount}`,
+          workspaceId: params.workspaceId
+        }
+      }
+    }
+  })
+  const worker = await mountWorker({ default: createWorkerActivator(), deactivate }, { host })
+  try {
+    const listed = await worker.request('clawca.listWorkspaces')
+    assert.deepEqual(
+      listed.workspaces.map((w) => w.workspaceId),
+      ['ws-a', 'ws-b']
+    )
+
+    const dispatched = await worker.request('clawca.dispatchBatchTask', {
+      workspaceIds: ['ws-a', 'ws-b', 'ws-missing'],
+      agent: 'codex',
+      prompt: '运行测试并汇报',
+      subscribe: true
+    })
+    assert.equal(dispatched.run.items.length, 3)
+    assert.equal(dispatched.run.items.filter((i) => i.status === 'launched').length, 2)
+    assert.equal(dispatched.run.items.filter((i) => i.status === 'failed').length, 1)
+    assert.equal(dispatched.snapshot.batchRuns?.length, 1)
+    assert.equal(dispatched.snapshot.team.agents.length, 2)
+
+    await worker.request('clawca.setGodMode', { mode: 'off' })
+    await assert.rejects(
+      worker.request('clawca.dispatchBatchTask', {
+        workspaceIds: ['ws-a'],
+        agent: 'codex',
+        prompt: 'blocked while stopped'
+      })
+    )
+  } finally {
+    await worker.deactivate()
+  }
+})

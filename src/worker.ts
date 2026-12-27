@@ -44,6 +44,7 @@ import type {
   ClawcaConfigPatch,
   ClawcaConfigView,
   ClawcaSnapshot,
+  CommandTemplate,
   ConnectionState,
   GodMode,
   HistoryMeta,
@@ -76,11 +77,14 @@ import {
   buildTeamBriefText,
   digestReportText,
   discoverLocalAgents,
+  dispatchBatchTask,
   executeGodCommand,
   formatGodExecutionFeedback,
+  listBatchWorkspaces,
   listOrcaAutomations,
   matchesAgentTarget,
   queuePendingGodCommands,
+  readBatchRuns,
   readChatAgentLatestReply,
   readManagedAgents,
   takePendingAction,
@@ -109,6 +113,80 @@ const MAX_NODE_INVOKE_LOG = 10
 const MAX_STORED_MESSAGES = 500
 const HISTORY_PAGE_SIZE = 60
 const MAX_TERMINAL_LINES = 45
+const TEMPLATES_KEY = 'clawca.commandTemplates'
+const MAX_TEMPLATES = 30
+
+const DEFAULT_COMMAND_TEMPLATES: readonly CommandTemplate[] = [
+  {
+    id: 'tpl-inspect',
+    title: '🔍 项目巡检',
+    prompt: '请检查当前项目的 Git 状态、最近改动与潜在风险，按优先级列出需要处理的问题。',
+    createdAt: 1
+  },
+  {
+    id: 'tpl-test',
+    title: '🧪 跑测试并汇总',
+    prompt: '请运行当前项目测试与校验命令，汇总通过/失败数量，并定位首条失败原因。',
+    createdAt: 2
+  },
+  {
+    id: 'tpl-diff',
+    title: '📝 总结最近改动',
+    prompt: '请总结当前分支最近提交的核心改动、影响模块以及是否需要补充文档。',
+    createdAt: 3
+  },
+  {
+    id: 'tpl-release',
+    title: '🚀 检查发版就绪',
+    prompt: '请核对版本号、CHANGELOG、README、工作区干净度与测试结果，判断是否可以发版。',
+    createdAt: 4
+  }
+]
+
+function sanitizeTemplates(raw: unknown): CommandTemplate[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: CommandTemplate[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 40) : ''
+    const prompt = typeof rec.prompt === 'string' ? rec.prompt.trim().slice(0, 4000) : ''
+    if (!title || !prompt) continue
+    const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 64) : ''
+    const id = rawId && !seen.has(rawId) ? rawId : `tpl-${Date.now().toString(36)}-${out.length}`
+    seen.add(id)
+    out.push({
+      id,
+      title,
+      prompt,
+      ...(rec.autoSend === true ? { autoSend: true } : {}),
+      createdAt:
+        typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
+          ? rec.createdAt
+          : Date.now()
+    })
+    if (out.length >= MAX_TEMPLATES) break
+  }
+  return out
+}
+
+async function readCommandTemplates(orca: OrcaWorkerApi): Promise<CommandTemplate[]> {
+  const raw = await orca.storage.get(TEMPLATES_KEY)
+  if (raw === undefined || raw === null) {
+    return DEFAULT_COMMAND_TEMPLATES.map((t) => ({ ...t }))
+  }
+  return sanitizeTemplates(raw)
+}
+
+async function saveCommandTemplates(
+  orca: OrcaWorkerApi,
+  templates: readonly CommandTemplate[]
+): Promise<CommandTemplate[]> {
+  const clean = sanitizeTemplates(templates)
+  await orca.storage.set(TEMPLATES_KEY, clean)
+  return clean
+}
 const MAX_TERMINAL_CHARS = 6000
 const MAX_AUTO_GOD_CHAIN = 6
 
@@ -1126,9 +1204,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         readNodeState()
       ])
       activeSessionKey = view.sessionKey
-      const [connection, sessionOptions] = await Promise.all([
+      const [connection, sessionOptions, templates, batchRuns] = await Promise.all([
         readConnection(orca, view.serverUrl, gateway.isConnected()),
-        readSessionOptions(orca, view, sessions)
+        readSessionOptions(orca, view, sessions),
+        readCommandTemplates(orca),
+        readBatchRuns(orca, view)
       ])
       const models = view.serverUrl ? cachedModelsByServer.get(view.serverUrl) ?? [] : []
       const sending: ActiveSendState | null = activeSend
@@ -1151,7 +1231,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         node,
         models,
         sessionOptions,
-        sending
+        sending,
+        templates,
+        batchRuns
       }
     }
 
@@ -2239,6 +2321,38 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
     )
 
+    orca.panels.handle(
+      'clawca.saveTemplates',
+      async ({ templates }: { templates: CommandTemplate[] }) => {
+        await saveCommandTemplates(orca, templates)
+        const snapshot = await buildSnapshot()
+        broadcastSnapshot(orca, snapshot)
+        return snapshot
+      }
+    )
+
+    orca.panels.handle('clawca.listWorkspaces', async () => {
+      const workspaces = await listBatchWorkspaces(orca)
+      return { workspaces }
+    })
+
+    orca.panels.handle(
+      'clawca.dispatchBatchTask',
+      async (input: {
+        workspaceIds: string[]
+        agent: string
+        prompt: string
+        newWorktree?: boolean
+        subscribe?: boolean
+      }) => {
+        const { view } = await readConfig(orca)
+        const run = await dispatchBatchTask(orca, input, view.sessionKey)
+        const snapshot = await buildSnapshot()
+        broadcastSnapshot(orca, snapshot)
+        return { run, snapshot }
+      }
+    )
+
     orca.panels.handle('clawca.abortChat', async (_input, { signal }) => {
       let abortedLocal = false
       if (activeSend) {
@@ -2311,13 +2425,15 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const { view, prevConnection, options, sessionOptions } = await buildClientOptions(
           sendAbort.signal
         )
-        const [existing, sessions, workspace, history, team, node] = await Promise.all([
+        const [existing, sessions, workspace, history, team, node, templates, batchRuns] = await Promise.all([
           readMessages(orca, view),
           readSessions(orca, view),
           readCurrentWorkspace(orca),
           readHistoryMeta(orca, view),
           readTeamState(orca),
-          readNodeState()
+          readNodeState(),
+          readCommandTemplates(orca),
+          readBatchRuns(orca, view)
         ])
 
         const terminalTail = includeTerminalOutput
@@ -2380,7 +2496,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             sessionKey: view.sessionKey,
             userMessageId: userMessage.id,
             startedAt
-          }
+          },
+          templates,
+          batchRuns
         }
         broadcastSnapshot(orca, initialSnapshot)
 

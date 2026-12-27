@@ -1001,6 +1001,176 @@
         flex: none;
       }
 
+      /* Custom command templates drawer */
+      .tpl-drawer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        max-height: 220px;
+        overflow-y: auto;
+      }
+
+      .tpl-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .tpl-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        border-radius: 999px;
+        border: 1px solid var(--input-border);
+        background: var(--bg);
+        padding: 2px 4px 2px 8px;
+      }
+
+      .tpl-apply {
+        border: none;
+        background: transparent;
+        color: var(--fg);
+        font-size: 11px;
+        font-family: inherit;
+        cursor: pointer;
+        padding: 1px 2px;
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tpl-apply:hover {
+        color: var(--primary);
+      }
+
+      .tpl-del {
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 12px;
+        cursor: pointer;
+        padding: 0 4px;
+        line-height: 1;
+        border-radius: 999px;
+      }
+
+      .tpl-del:hover {
+        color: var(--danger);
+        background: var(--accent);
+      }
+
+      .tpl-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px solid var(--border);
+      }
+
+      .tpl-editor input,
+      .tpl-editor textarea {
+        width: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        border: 1px solid var(--input-border);
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-size: 11.5px;
+        font-family: inherit;
+        outline: none;
+      }
+
+      .tpl-editor textarea {
+        min-height: 54px;
+        resize: vertical;
+      }
+
+      /* Multi-workspace batch task card */
+      .batch-ws-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: 150px;
+        overflow-y: auto;
+        padding: 4px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+      }
+
+      .batch-ws-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 11.5px;
+      }
+
+      .batch-ws-item:hover {
+        background: var(--accent);
+      }
+
+      .batch-ws-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .batch-ws-branch {
+        font-size: 10.5px;
+        color: var(--muted-fg);
+        font-family: var(--font-mono);
+        flex: none;
+        max-width: 90px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .batch-run-card {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .batch-run-items {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .batch-run-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 11px;
+      }
+
+      .batch-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        color: var(--muted-fg);
+        cursor: pointer;
+        user-select: none;
+      }
+
       .attach-item {
         display: inline-flex;
         align-items: center;
@@ -1548,6 +1718,30 @@
             <button id="btnRefreshModels" class="icon-btn runtime-refresh" type="button" title="从云端刷新可用模型列表" aria-label="刷新模型列表">↻</button>
           </div>
           <div id="runtimeHint" class="attach-error hidden"></div>
+          <div id="templateDrawer" class="tpl-drawer hidden">
+            <div class="row-between">
+              <span class="hint">快捷命令模板（点击插入或自动发送）</span>
+              <div class="row">
+                <button id="btnAddTemplate" class="btn btn-xs" type="button">＋ 新建</button>
+                <button id="btnCloseTemplates" class="icon-btn" type="button" aria-label="关闭模板">×</button>
+              </div>
+            </div>
+            <div id="templateList" class="tpl-list"></div>
+            <div id="templateEditor" class="tpl-editor hidden">
+              <input id="tplTitleInput" type="text" maxlength="40" placeholder="模板名称（如：🔍 每日巡检）" />
+              <textarea id="tplPromptInput" placeholder="输入模板提示词内容..."></textarea>
+              <div class="row-between">
+                <label class="batch-check">
+                  <input id="tplAutoSendInput" type="checkbox" />
+                  <span>点击后立即发送</span>
+                </label>
+                <div class="row">
+                  <button id="btnCancelTemplate" class="btn btn-ghost btn-xs" type="button">取消</button>
+                  <button id="btnSaveTemplate" class="btn btn-primary btn-xs" type="button">保存模板</button>
+                </div>
+              </div>
+            </div>
+          </div>
           <input id="filePicker" type="file" multiple class="hidden" />
           <textarea
             id="draftInput"
@@ -1565,6 +1759,9 @@
               </button>
               <button id="btnTerminal" class="ctx-toggle term" type="button" aria-pressed="false" title="点击开启：本次发送自动附带当前终端最后 45 行输出">
                 🖥 终端
+              </button>
+              <button id="btnTemplates" class="ctx-toggle" type="button" aria-pressed="false" title="打开自定义命令模板（快捷插入或发送常用提示词）">
+                ⚡ 模板
               </button>
             </div>
             <div class="composer-btns">
@@ -1643,6 +1840,57 @@
           <div id="teamPendingCard" class="card hidden">
             <h2 class="card-title">待你审批的 OpenClaw 指令</h2>
             <div id="teamPendingList" style="display: flex; flex-direction: column; gap: 8px"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h2 class="card-title">多工作区批量任务</h2>
+              <div class="row">
+                <span id="batchSelectedCount" class="hint">已选 0 个</span>
+                <button id="btnRefreshWorkspaces" class="btn btn-xs" type="button">刷新工作区</button>
+              </div>
+            </div>
+            <p class="card-desc">
+              一次勾选多个项目/工作区并并行启动编码智能体，自动汇总各工作区实时进度（受上方紧急停止控制）。
+            </p>
+            <div class="row-between">
+              <span class="hint">选择目标工作区（最多 12 个）</span>
+              <div class="row">
+                <button id="btnBatchSelectAll" class="btn btn-ghost btn-xs" type="button">全选</button>
+                <button id="btnBatchClearSel" class="btn btn-ghost btn-xs" type="button">清空</button>
+              </div>
+            </div>
+            <div id="batchWorkspaceList" class="batch-ws-list">
+              <div class="hint" style="padding: 6px">点击「刷新工作区」加载本机工作区列表</div>
+            </div>
+            <div class="row" style="flex-wrap: wrap">
+              <select id="batchAgentSelect" class="runtime-select thinking" aria-label="批量任务智能体" style="max-width: 120px">
+                <option value="codex">codex</option>
+                <option value="claude">claude</option>
+                <option value="antigravity">antigravity</option>
+                <option value="cursor">cursor</option>
+                <option value="opencode">opencode</option>
+              </select>
+              <label class="batch-check">
+                <input id="batchNewWorktree" type="checkbox" />
+                <span>新建 Worktree</span>
+              </label>
+              <label class="batch-check">
+                <input id="batchSubscribe" type="checkbox" />
+                <span>完成后回传 OpenClaw</span>
+              </label>
+            </div>
+            <div class="field">
+              <textarea id="batchPromptInput" placeholder="输入要同时派发到所选工作区的任务指令..."></textarea>
+            </div>
+            <div id="batchError" class="attach-error hidden"></div>
+            <div class="row">
+              <button id="btnDispatchBatch" class="btn btn-primary btn-xs" type="button">并行派发任务</button>
+            </div>
+            <div id="batchRunsWrap" class="hidden" style="display: flex; flex-direction: column; gap: 6px">
+              <span class="hint">最近批量任务汇总</span>
+              <div id="batchRunsList" style="display: flex; flex-direction: column; gap: 6px"></div>
+            </div>
           </div>
 
           <div class="card">
@@ -1811,7 +2059,9 @@
           },
           models: [],
           sessionOptions: { model: null, thinkingLevel: null },
-          sending: null
+          sending: null,
+          templates: [],
+          batchRuns: []
         },
         tab: 'chat',
         sending: false,
@@ -1820,6 +2070,14 @@
         savingRuntime: false,
         runtimeWarning: '',
         loadedModelsServer: '',
+        templatesOpen: false,
+        templateEditorOpen: false,
+        batchWorkspaces: [],
+        batchSelectedIds: new Set(),
+        loadingWorkspaces: false,
+        didLoadWorkspaces: false,
+        dispatchingBatch: false,
+        batchError: '',
         syncing: false,
         loadingMore: false,
         syncingProtocol: false,
@@ -1895,6 +2153,19 @@
         teamPendingList: $('teamPendingList'),
         teamCountText: $('teamCountText'),
         teamAgentsList: $('teamAgentsList'),
+        batchSelectedCount: $('batchSelectedCount'),
+        btnRefreshWorkspaces: $('btnRefreshWorkspaces'),
+        btnBatchSelectAll: $('btnBatchSelectAll'),
+        btnBatchClearSel: $('btnBatchClearSel'),
+        batchWorkspaceList: $('batchWorkspaceList'),
+        batchAgentSelect: $('batchAgentSelect'),
+        batchNewWorktree: $('batchNewWorktree'),
+        batchSubscribe: $('batchSubscribe'),
+        batchPromptInput: $('batchPromptInput'),
+        batchError: $('batchError'),
+        btnDispatchBatch: $('btnDispatchBatch'),
+        batchRunsWrap: $('batchRunsWrap'),
+        batchRunsList: $('batchRunsList'),
         btnDiscoverAgents: $('btnDiscoverAgents'),
         discoverError: $('discoverError'),
         discoverAgentsList: $('discoverAgentsList'),
@@ -1918,6 +2189,17 @@
         thinkingSelect: $('thinkingSelect'),
         btnRefreshModels: $('btnRefreshModels'),
         runtimeHint: $('runtimeHint'),
+        btnTemplates: $('btnTemplates'),
+        templateDrawer: $('templateDrawer'),
+        templateList: $('templateList'),
+        btnAddTemplate: $('btnAddTemplate'),
+        btnCloseTemplates: $('btnCloseTemplates'),
+        templateEditor: $('templateEditor'),
+        tplTitleInput: $('tplTitleInput'),
+        tplPromptInput: $('tplPromptInput'),
+        tplAutoSendInput: $('tplAutoSendInput'),
+        btnCancelTemplate: $('btnCancelTemplate'),
+        btnSaveTemplate: $('btnSaveTemplate'),
         filePicker: $('filePicker'),
         btnAttach: $('btnAttach'),
         btnContext: $('btnContext'),
@@ -2573,6 +2855,10 @@
             state.didLoadAutomations = true
             void loadAutomations()
           }
+          if (!state.didLoadWorkspaces) {
+            state.didLoadWorkspaces = true
+            void loadBatchWorkspaces()
+          }
         }
       }
 
@@ -2741,6 +3027,271 @@
         } finally {
           state.savingRuntime = false
           renderRuntimeControls()
+        }
+      }
+
+      function renderTemplates() {
+        const templates = Array.isArray(state.snapshot.templates) ? state.snapshot.templates : []
+        els.btnTemplates.classList.toggle('active', state.templatesOpen)
+        els.btnTemplates.setAttribute('aria-pressed', String(state.templatesOpen))
+        els.templateDrawer.classList.toggle('hidden', !state.templatesOpen)
+        els.templateEditor.classList.toggle('hidden', !state.templateEditorOpen)
+
+        els.templateList.innerHTML = ''
+        if (templates.length === 0) {
+          const empty = document.createElement('span')
+          empty.className = 'hint'
+          empty.textContent = '暂无命令模板，点右上角「＋ 新建」添加常用提示词。'
+          els.templateList.appendChild(empty)
+          return
+        }
+        for (const tpl of templates) {
+          const chip = document.createElement('div')
+          chip.className = 'tpl-chip'
+          const applyBtn = document.createElement('button')
+          applyBtn.type = 'button'
+          applyBtn.className = 'tpl-apply'
+          applyBtn.textContent = tpl.autoSend ? `${tpl.title} ↵` : tpl.title
+          applyBtn.title = `${tpl.prompt}${tpl.autoSend ? '（点击后立即发送）' : '（点击插入输入框）'}`
+          applyBtn.addEventListener('click', () => {
+            state.templatesOpen = false
+            state.templateEditorOpen = false
+            renderTemplates()
+            if (tpl.autoSend && !state.sending && !state.syncing) {
+              void sendMessage({ text: tpl.prompt, files: [], restored: false, terminal: false })
+              return
+            }
+            const cur = els.draftInput.value.trim()
+            els.draftInput.value = cur ? `${cur}\n${tpl.prompt}` : tpl.prompt
+            draftVersion++
+            autoResizeComposer()
+            updateSendButtonState()
+            els.draftInput.focus()
+          })
+          const delBtn = document.createElement('button')
+          delBtn.type = 'button'
+          delBtn.className = 'tpl-del'
+          delBtn.title = '删除模板'
+          delBtn.textContent = '×'
+          delBtn.addEventListener('click', () => {
+            const next = templates.filter((item) => item.id !== tpl.id)
+            void saveTemplatesList(next)
+          })
+          chip.appendChild(applyBtn)
+          chip.appendChild(delBtn)
+          els.templateList.appendChild(chip)
+        }
+      }
+
+      async function saveTemplatesList(nextTemplates) {
+        try {
+          const snapshot = await orca.plugin.request(
+            'clawca.saveTemplates',
+            { templates: nextTemplates },
+            { timeoutMs: 15_000 }
+          )
+          state.snapshot = snapshot
+          renderTemplates()
+        } catch (err) {
+          state.runtimeWarning = err instanceof Error ? err.message : String(err)
+          renderRuntimeControls()
+        }
+      }
+
+      function renderBatchTasks() {
+        const team = state.snapshot.team || { godMode: 'approve', agents: [] }
+        const agentsByTerm = new Map(
+          (Array.isArray(team.agents) ? team.agents : []).map((a) => [a.terminalId, a])
+        )
+        const workspaces = Array.isArray(state.batchWorkspaces) ? state.batchWorkspaces : []
+        const validIds = new Set(workspaces.map((w) => w.workspaceId))
+        for (const id of Array.from(state.batchSelectedIds)) {
+          if (!validIds.has(id)) state.batchSelectedIds.delete(id)
+        }
+        const selectedCount = state.batchSelectedIds.size
+        els.batchSelectedCount.textContent = `已选 ${selectedCount} 个`
+        els.btnRefreshWorkspaces.disabled = state.loadingWorkspaces
+        els.btnRefreshWorkspaces.textContent = state.loadingWorkspaces ? '加载中...' : '刷新工作区'
+
+        els.batchWorkspaceList.innerHTML = ''
+        if (workspaces.length === 0) {
+          const hint = document.createElement('div')
+          hint.className = 'hint'
+          hint.style.padding = '6px'
+          hint.textContent = state.loadingWorkspaces
+            ? '正在读取本机 Orca 工作区...'
+            : '未发现可用工作区，可点右上角「刷新工作区」重试。'
+          els.batchWorkspaceList.appendChild(hint)
+        } else {
+          for (const ws of workspaces) {
+            const label = document.createElement('label')
+            label.className = 'batch-ws-item'
+            const cb = document.createElement('input')
+            cb.type = 'checkbox'
+            cb.checked = state.batchSelectedIds.has(ws.workspaceId)
+            cb.addEventListener('change', () => {
+              if (cb.checked) {
+                if (state.batchSelectedIds.size < 12) state.batchSelectedIds.add(ws.workspaceId)
+                else cb.checked = false
+              } else {
+                state.batchSelectedIds.delete(ws.workspaceId)
+              }
+              renderBatchTasks()
+            })
+            const nameEl = document.createElement('span')
+            nameEl.className = 'batch-ws-name'
+            nameEl.textContent = `${ws.projectName} · ${ws.workspaceName}`
+            nameEl.title = nameEl.textContent
+            label.appendChild(cb)
+            label.appendChild(nameEl)
+            if (ws.branch) {
+              const br = document.createElement('span')
+              br.className = 'batch-ws-branch'
+              br.textContent = ws.branch
+              br.title = ws.branch
+              label.appendChild(br)
+            }
+            els.batchWorkspaceList.appendChild(label)
+          }
+        }
+
+        const canDispatch =
+          team.godMode !== 'off' &&
+          selectedCount > 0 &&
+          els.batchPromptInput.value.trim().length > 0 &&
+          !state.dispatchingBatch
+        els.btnDispatchBatch.disabled = !canDispatch
+        els.btnDispatchBatch.textContent = state.dispatchingBatch
+          ? '正在并行派发...'
+          : selectedCount > 0
+            ? `并行派发到 ${selectedCount} 个工作区`
+            : '并行派发任务'
+
+        if (state.batchError) {
+          els.batchError.textContent = state.batchError
+          els.batchError.classList.remove('hidden')
+        } else {
+          els.batchError.textContent = ''
+          els.batchError.classList.add('hidden')
+        }
+
+        const runs = Array.isArray(state.snapshot.batchRuns) ? state.snapshot.batchRuns : []
+        els.batchRunsWrap.classList.toggle('hidden', runs.length === 0)
+        els.batchRunsList.innerHTML = ''
+        for (const run of runs) {
+          const card = document.createElement('div')
+          card.className = 'batch-run-card'
+          let doneCount = 0
+          let workingCount = 0
+          let failedCount = 0
+          const rows = []
+          for (const item of run.items) {
+            const live = item.terminalId ? agentsByTerm.get(item.terminalId) : null
+            const st = item.status === 'failed' ? 'failed' : live?.state || 'working'
+            if (st === 'done' || st === 'closed') doneCount++
+            else if (st === 'failed') failedCount++
+            else workingCount++
+            rows.push({ item, st })
+          }
+          const head = document.createElement('div')
+          head.className = 'row-between'
+          const title = document.createElement('strong')
+          title.style.fontSize = '11.5px'
+          title.textContent = `${run.agent} · ${run.items.length} 个工作区`
+          const summary = document.createElement('span')
+          summary.className = 'hint'
+          summary.textContent = `完成 ${doneCount} · 进行中 ${workingCount}${failedCount ? ` · 失败 ${failedCount}` : ''}`
+          head.appendChild(title)
+          head.appendChild(summary)
+          card.appendChild(head)
+
+          const promptEl = document.createElement('div')
+          promptEl.className = 'agent-meta'
+          promptEl.textContent = run.prompt
+          card.appendChild(promptEl)
+
+          const listEl = document.createElement('div')
+          listEl.className = 'batch-run-items'
+          const stateLabels = {
+            working: '运行中',
+            waiting: '待确认',
+            blocked: '需介入',
+            done: '已完成',
+            closed: '已关闭',
+            failed: '启动失败'
+          }
+          for (const { item, st } of rows) {
+            const row = document.createElement('div')
+            row.className = 'batch-run-row'
+            const left = document.createElement('span')
+            left.className = 'batch-ws-name'
+            left.textContent = `${item.projectName} · ${item.workspaceName}`
+            left.title = item.error ? `${left.textContent}：${item.error}` : left.textContent
+            const pill = document.createElement('span')
+            pill.className =
+              st === 'done'
+                ? 'status-pill connected'
+                : st === 'failed' || st === 'blocked'
+                  ? 'status-pill error'
+                  : st === 'working' || st === 'waiting'
+                    ? 'status-pill busy'
+                    : 'status-pill'
+            pill.textContent = stateLabels[st] || st
+            row.appendChild(left)
+            row.appendChild(pill)
+            listEl.appendChild(row)
+          }
+          card.appendChild(listEl)
+          els.batchRunsList.appendChild(card)
+        }
+      }
+
+      async function loadBatchWorkspaces() {
+        if (state.loadingWorkspaces) return
+        state.loadingWorkspaces = true
+        state.batchError = ''
+        renderBatchTasks()
+        try {
+          const res = await orca.plugin.request('clawca.listWorkspaces', undefined, {
+            timeoutMs: 15_000
+          })
+          state.batchWorkspaces = Array.isArray(res?.workspaces) ? res.workspaces : []
+        } catch (err) {
+          state.batchError = err instanceof Error ? err.message : String(err)
+        } finally {
+          state.loadingWorkspaces = false
+          renderBatchTasks()
+        }
+      }
+
+      async function dispatchBatchTask() {
+        const workspaceIds = Array.from(state.batchSelectedIds)
+        const prompt = els.batchPromptInput.value.trim()
+        if (state.dispatchingBatch || workspaceIds.length === 0 || !prompt) return
+        state.dispatchingBatch = true
+        state.batchError = ''
+        renderBatchTasks()
+        try {
+          const res = await orca.plugin.request(
+            'clawca.dispatchBatchTask',
+            {
+              workspaceIds,
+              agent: els.batchAgentSelect.value || 'codex',
+              prompt,
+              newWorktree: Boolean(els.batchNewWorktree.checked),
+              subscribe: Boolean(els.batchSubscribe.checked)
+            },
+            { timeoutMs: 45_000 }
+          )
+          if (res && res.snapshot) state.snapshot = res.snapshot
+          els.batchPromptInput.value = ''
+          renderAll(false)
+        } catch (err) {
+          state.batchError = err instanceof Error ? err.message : String(err)
+          renderBatchTasks()
+        } finally {
+          state.dispatchingBatch = false
+          renderBatchTasks()
         }
       }
 
@@ -3765,7 +4316,9 @@
         renderMessages(forceScroll)
         renderAttachments()
         renderRuntimeControls()
+        renderTemplates()
         renderTeam()
+        renderBatchTasks()
         renderSettings()
       }
 
@@ -4612,6 +5165,63 @@
         void updateSessionOptions({ thinkingLevel: val || null })
       })
       els.btnRefreshModels.addEventListener('click', () => void loadModels(true))
+      els.btnTemplates.addEventListener('click', () => {
+        state.templatesOpen = !state.templatesOpen
+        if (!state.templatesOpen) state.templateEditorOpen = false
+        renderTemplates()
+      })
+      els.btnCloseTemplates.addEventListener('click', () => {
+        state.templatesOpen = false
+        state.templateEditorOpen = false
+        renderTemplates()
+      })
+      els.btnAddTemplate.addEventListener('click', () => {
+        state.templateEditorOpen = !state.templateEditorOpen
+        renderTemplates()
+        if (state.templateEditorOpen) els.tplTitleInput.focus()
+      })
+      els.btnCancelTemplate.addEventListener('click', () => {
+        state.templateEditorOpen = false
+        els.tplTitleInput.value = ''
+        els.tplPromptInput.value = ''
+        els.tplAutoSendInput.checked = false
+        renderTemplates()
+      })
+      els.btnSaveTemplate.addEventListener('click', () => {
+        const title = els.tplTitleInput.value.trim()
+        const prompt = els.tplPromptInput.value.trim()
+        if (!title || !prompt) return
+        const existing = Array.isArray(state.snapshot.templates) ? state.snapshot.templates : []
+        const next = [
+          ...existing,
+          {
+            id: `tpl-${Date.now().toString(36)}`,
+            title,
+            prompt,
+            ...(els.tplAutoSendInput.checked ? { autoSend: true } : {}),
+            createdAt: Date.now()
+          }
+        ]
+        state.templateEditorOpen = false
+        els.tplTitleInput.value = ''
+        els.tplPromptInput.value = ''
+        els.tplAutoSendInput.checked = false
+        void saveTemplatesList(next)
+      })
+      els.btnRefreshWorkspaces.addEventListener('click', () => void loadBatchWorkspaces())
+      els.btnBatchSelectAll.addEventListener('click', () => {
+        state.batchSelectedIds.clear()
+        for (const ws of state.batchWorkspaces.slice(0, 12)) {
+          state.batchSelectedIds.add(ws.workspaceId)
+        }
+        renderBatchTasks()
+      })
+      els.btnBatchClearSel.addEventListener('click', () => {
+        state.batchSelectedIds.clear()
+        renderBatchTasks()
+      })
+      els.batchPromptInput.addEventListener('input', () => renderBatchTasks())
+      els.btnDispatchBatch.addEventListener('click', () => void dispatchBatchTask())
       els.btnClearChat.addEventListener('click', async () => {
         const snapshot = await orca.plugin.request('clawca.clearChat')
         failedTurns.delete(composerKey)

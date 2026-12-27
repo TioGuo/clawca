@@ -14,6 +14,9 @@ import {
 } from './orca-cli'
 import type {
   AgentWatchState,
+  BatchTaskItem,
+  BatchTaskRun,
+  BatchWorkspaceOption,
   DiscoverableAgent,
   GodMode,
   ManagedAgentKind,
@@ -25,7 +28,10 @@ import type {
 
 const AGENTS_KEY = 'team.agents'
 const PENDING_ACTIONS_KEY = 'team.pendingActions'
+const BATCH_RUNS_KEY = 'team.batchRuns'
 const MAX_STORED_AGENTS = 40
+const MAX_BATCH_RUNS = 5
+const MAX_BATCH_WORKSPACES = 12
 const MAX_TERMINAL_REPORT_CHARS = 5000
 
 export function asGodMode(value: unknown): GodMode {
@@ -1160,4 +1166,180 @@ export function formatGodExecutionFeedback(
     '```',
     '请基于以上结果继续下一步指令，或向用户汇报当前进展。'
   ].join('\n')
+}
+
+function batchScopeKey(serverUrl: string, sessionKey: string): string {
+  const hash = createHash('sha256')
+    .update(`${serverUrl.trim()}\0${sessionKey.trim() || 'agent:main:main'}`)
+    .digest('hex')
+    .slice(0, 20)
+  return `${BATCH_RUNS_KEY}.${hash}`
+}
+
+function isBatchTaskRun(value: unknown): value is BatchTaskRun {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.prompt === 'string' &&
+    typeof rec.agent === 'string' &&
+    typeof rec.createdAt === 'number' &&
+    Array.isArray(rec.items)
+  )
+}
+
+export async function readBatchRuns(
+  orca: OrcaWorkerApi,
+  scope: { serverUrl: string; sessionKey: string }
+): Promise<BatchTaskRun[]> {
+  if (!scope.serverUrl.trim()) return []
+  const raw = await orca.storage.get(batchScopeKey(scope.serverUrl, scope.sessionKey))
+  if (!Array.isArray(raw)) return []
+  return raw.filter(isBatchTaskRun).slice(0, MAX_BATCH_RUNS)
+}
+
+async function appendBatchRun(
+  orca: OrcaWorkerApi,
+  scope: { serverUrl: string; sessionKey: string },
+  run: BatchTaskRun
+): Promise<BatchTaskRun[]> {
+  const existing = await readBatchRuns(orca, scope)
+  const next = [run, ...existing].slice(0, MAX_BATCH_RUNS)
+  if (scope.serverUrl.trim()) {
+    await orca.storage.set(batchScopeKey(scope.serverUrl, scope.sessionKey), next)
+  }
+  return next
+}
+
+export async function listBatchWorkspaces(orca: OrcaWorkerApi): Promise<BatchWorkspaceOption[]> {
+  const projects = orca.host.has('project.list')
+    ? ((await orca.host.call('project.list', {}))?.projects ?? []).filter((p) => !p.hidden)
+    : []
+  const projectById = new Map(projects.map((p) => [p.id, p]))
+  const projectByName = new Map(projects.map((p) => [p.name, p]))
+
+  const rawWorkspaces = orca.host.has('workspace.list')
+    ? ((await orca.host.call('workspace.list', {}))?.workspaces ?? [])
+    : []
+
+  const options: BatchWorkspaceOption[] = []
+  for (const ws of rawWorkspaces) {
+    const matchedProject =
+      (ws.projectId ? projectById.get(ws.projectId) : undefined) ??
+      (ws.project ? projectByName.get(ws.project) : undefined)
+    if (projects.length > 0 && !matchedProject) continue
+    options.push({
+      projectId: matchedProject?.id ?? ws.projectId ?? ws.id,
+      projectName: matchedProject?.name ?? ws.project ?? ws.name,
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      branch: ws.branch ?? null
+    })
+  }
+
+  options.sort((a, b) => {
+    const byProj = a.projectName.localeCompare(b.projectName)
+    return byProj !== 0 ? byProj : a.workspaceName.localeCompare(b.workspaceName)
+  })
+  return options
+}
+
+export async function dispatchBatchTask(
+  orca: OrcaWorkerApi,
+  input: {
+    workspaceIds: readonly string[]
+    agent: string
+    prompt: string
+    newWorktree?: boolean
+    subscribe?: boolean
+  },
+  sessionKey: string
+): Promise<BatchTaskRun> {
+  const settings = await orca.settings.get()
+  if (asGodMode(settings.godMode) === 'off') {
+    throw new Error('军团已处于紧急停止状态，请先切回审批或全自动模式')
+  }
+  const serverUrl = currentServer(settings)
+  const cleanPrompt = input.prompt.trim()
+  const cleanAgent = input.agent.trim() || 'codex'
+  const uniqueIds = Array.from(
+    new Set(
+      (Array.isArray(input.workspaceIds) ? input.workspaceIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  ).slice(0, MAX_BATCH_WORKSPACES)
+
+  if (!cleanPrompt) throw new Error('批量任务指令不能为空')
+  if (uniqueIds.length === 0) throw new Error('请至少选择一个工作区')
+
+  const available = await listBatchWorkspaces(orca)
+  const byId = new Map(available.map((ws) => [ws.workspaceId, ws]))
+
+  const items: BatchTaskItem[] = await Promise.all(
+    uniqueIds.map(async (wsId): Promise<BatchTaskItem> => {
+      const ws = byId.get(wsId)
+      if (!ws) {
+        return {
+          projectId: '',
+          projectName: '未知项目',
+          workspaceId: wsId,
+          workspaceName: wsId,
+          agent: cleanAgent,
+          terminalId: null,
+          status: 'failed',
+          error: '未找到该工作区（可能已关闭或隐藏）'
+        }
+      }
+      try {
+        const res = await executeGodCommand(
+          orca,
+          {
+            action: 'spawn_agent',
+            projectId: ws.projectId,
+            workspaceId: ws.workspaceId,
+            agent: cleanAgent,
+            prompt: cleanPrompt,
+            newWorktree: Boolean(input.newWorktree),
+            subscribe: Boolean(input.subscribe)
+          },
+          sessionKey
+        )
+        const terminalId =
+          typeof res.terminalId === 'string' && res.terminalId.trim() ? res.terminalId.trim() : null
+        return {
+          projectId: ws.projectId,
+          projectName: ws.projectName,
+          workspaceId: ws.workspaceId,
+          workspaceName: ws.workspaceName,
+          agent: cleanAgent,
+          terminalId,
+          status: 'launched'
+        }
+      } catch (err) {
+        return {
+          projectId: ws.projectId,
+          projectName: ws.projectName,
+          workspaceId: ws.workspaceId,
+          workspaceName: ws.workspaceName,
+          agent: cleanAgent,
+          terminalId: null,
+          status: 'failed',
+          error: err instanceof Error ? err.message : String(err)
+        }
+      }
+    })
+  )
+
+  const run: BatchTaskRun = {
+    id: `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    prompt: cleanPrompt.slice(0, 500),
+    agent: cleanAgent,
+    newWorktree: Boolean(input.newWorktree),
+    subscribe: Boolean(input.subscribe),
+    createdAt: Date.now(),
+    items
+  }
+  await appendBatchRun(orca, { serverUrl, sessionKey }, run)
+  return run
 }

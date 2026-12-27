@@ -232,6 +232,43 @@ export type ActiveSendState = {
   startedAt: number
 }
 
+export type CommandTemplate = {
+  id: string
+  title: string
+  prompt: string
+  autoSend?: boolean
+  createdAt: number
+}
+
+export type BatchWorkspaceOption = {
+  projectId: string
+  projectName: string
+  workspaceId: string
+  workspaceName: string
+  branch: string | null
+}
+
+export type BatchTaskItem = {
+  projectId: string
+  projectName: string
+  workspaceId: string
+  workspaceName: string
+  agent: string
+  terminalId: string | null
+  status: 'launched' | 'failed'
+  error?: string
+}
+
+export type BatchTaskRun = {
+  id: string
+  prompt: string
+  agent: string
+  newWorktree: boolean
+  subscribe: boolean
+  createdAt: number
+  items: BatchTaskItem[]
+}
+
 export type OpenClawSessionSummary = {
   key: string
   title: string
@@ -255,6 +292,8 @@ export type ClawcaSnapshot = {
   models?: OpenClawModelOption[]
   sessionOptions?: SessionRuntimeOptions
   sending?: ActiveSendState | null
+  templates?: CommandTemplate[]
+  batchRuns?: BatchTaskRun[]
 }
 
 declare module 'orca' {
@@ -317,6 +356,23 @@ declare module 'orca' {
     'clawca.setSessionOptions': {
       input: { model?: string | null; thinkingLevel?: string | null }
       output: { ok: boolean; warning?: string; snapshot: ClawcaSnapshot }
+    }
+    'clawca.saveTemplates': {
+      input: { templates: CommandTemplate[] }
+      output: ClawcaSnapshot
+    }
+    'clawca.listWorkspaces': {
+      output: { workspaces: BatchWorkspaceOption[] }
+    }
+    'clawca.dispatchBatchTask': {
+      input: {
+        workspaceIds: string[]
+        agent: string
+        prompt: string
+        newWorktree?: boolean
+        subscribe?: boolean
+      }
+      output: { run: BatchTaskRun; snapshot: ClawcaSnapshot }
     }
     'clawca.sendMessage': {
       input: {
