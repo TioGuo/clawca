@@ -6,6 +6,7 @@
     <title>Clawca</title>
     <style>
       :root {
+        color-scheme: dark;
         --bg: var(--orca-background, #141518);
         --fg: var(--orca-foreground, #e8eaed);
         --card: var(--orca-card, #1c1e24);
@@ -23,6 +24,21 @@
         --radius: var(--orca-radius, 8px);
         --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
         --font-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+      }
+
+      html.light {
+        color-scheme: light;
+      }
+
+      html.dark {
+        color-scheme: dark;
+      }
+
+      select,
+      select option,
+      select optgroup {
+        background-color: var(--card);
+        color: var(--fg);
       }
 
       * {
@@ -941,18 +957,21 @@
         display: flex;
         align-items: center;
         gap: 6px;
+        width: 100%;
         min-width: 0;
+        overflow: hidden;
       }
 
       .runtime-select {
-        flex: 1;
+        flex: 1 1 0;
+        width: 0;
         min-width: 0;
         max-width: 100%;
         height: 26px;
-        padding: 0 7px;
+        padding: 0 6px;
         border-radius: 6px;
         border: 1px solid var(--input-border);
-        background: var(--input-bg);
+        background-color: var(--bg);
         color: var(--fg);
         font-size: 11px;
         font-family: inherit;
@@ -962,9 +981,9 @@
       }
 
       .runtime-select.thinking {
-        flex: none;
+        flex: 0 0 auto;
         width: auto;
-        max-width: 118px;
+        max-width: 104px;
       }
 
       .runtime-select:focus {
