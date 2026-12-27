@@ -11,6 +11,31 @@
 
 ---
 
+## [1.1.0] - 2026-12-27
+
+本版本未新增权限，从 `v1.0.2`–`v1.0.6` 升级无需重新配对。
+
+### 新增功能
+
+- **模型选择与推理强度控制**（[openclaw-client.ts](./src/openclaw-client.ts)、[worker.ts](./src/worker.ts)、[panel.html](./src/panel.html)）：
+  - 聊天输入框上方新增 **模型下拉框**、**推理强度下拉框**（默认 / 关闭 / 极低 / 低 / 中 / 高 / 极高 / 最大，自动适配所选模型返回的 `thinkingLevels`）与 **刷新模型列表** 按钮。
+  - Gateway WebSocket 模式自动通过 `models.list` 拉取云端可用模型，切换后经 `sessions.patch`（`key` / `model` / `thinkingLevel`）即时生效，并在 `chat.send` 附带 `thinking` 参数；OpenAI HTTP 模式从 `/v1/models` 拉取模型，并在 `/v1/chat/completions` 附带所选 `model` 与 `reasoning_effort`。选择按服务器与会话持久化。
+- **配置页支持自定义无响应超时时间**：在「配置 → 手动填写」中可直接设置 `10–3600` 秒的长时任务无响应超时（默认由 `60s` 提升至 `300s`）。
+
+### 修复与优化
+
+- **修复长时任务超时**：
+  - 面板发送消息改为 Worker 后台异步执行（`clawca.sendMessage` `async: true`）并通过 `clawca.stateChanged` / `clawca.stream` 推送进展与完成状态，彻底绕开 Orca `plugin.request` 的 120 秒单次 IPC 上限；重载或切页后仍保持回复中状态，点「停止」可立即中断本机等待与云端生成。
+  - Gateway WebSocket 对话超时改为基于活动的静默看门狗：收到 `chat` / `chat.stream` / `status` / `agent` / `tool` 事件时自动续期，长时工具执行或流式输出期间不再因总耗时超限被提前打断。
+
+### 验证
+
+- 新增 3 组单元测试覆盖长时任务活动续期、异步后台发送与 `models.list` / `sessions.patch` / `thinking` 透传，全部 36 项测试与 `orca plugin validate / check` 通过。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.0.6...v1.1.0)
+
+---
+
 ## [1.0.6] - 2026-12-27
 
 本版本未新增权限，从 `v1.0.2`–`v1.0.5` 升级无需重新配对。
