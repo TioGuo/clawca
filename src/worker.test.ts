@@ -2404,3 +2404,86 @@ test('resolveOrcaCommand prefers bundled CLI over Electron Orca.exe on Windows',
     macCli
   )
 })
+
+test('panel Markdown renders GFM tables, extended syntax, and unclosed streaming fences safely', async () => {
+  const fs = await import('node:fs/promises')
+  const html = await fs.readFile(new URL('./panel.html', import.meta.url), 'utf8')
+  const start = html.indexOf('function escapeHtml(str)')
+  const end = html.indexOf('function execCommandCopy(text)')
+  assert.ok(start > 0 && end > start)
+  const renderMarkdown = new Function(`${html.slice(start, end)}; return renderMarkdown`)() as (
+    md: string
+  ) => string
+
+  const tableMd = [
+    '| 平台 | 开户费 | 个人免执照 |',
+    '|---|---:|:---:|',
+    '| [EpayFun](https://epayfun.com) | **0 元（官网宣称）** | ✅ |',
+    '| `a|b` \\| c | ~~100 元~~ | <script>alert(1)</script> |'
+  ].join('\n')
+  const out = renderMarkdown(tableMd)
+  assert.ok(out.includes('<div class="md-table-wrap"'))
+  assert.ok(out.includes('<table><thead><tr>'))
+  assert.ok(out.includes('style="text-align:right"'))
+  assert.ok(out.includes('style="text-align:center"'))
+  assert.ok(out.includes('data-ext-url="https://epayfun.com"'))
+  assert.ok(out.includes('<strong>0 元（官网宣称）</strong>'))
+  assert.ok(out.includes('<code>a|b</code> | c'))
+  assert.ok(out.includes('<del>100 元</del>'))
+  assert.ok(!out.includes('<script>'))
+  assert.ok(out.includes('data-copy-table="1"'))
+
+  const rich = renderMarkdown(
+    [
+      '#### 四级标题',
+      '',
+      '---',
+      '',
+      '> 第一行引用',
+      '> 第二行引用',
+      '',
+      '- [x] 已完成任务',
+      '- [ ] 待办任务',
+      '',
+      '访问 https://example.com/docs 查看详情',
+      '',
+      '```ts',
+      'const live = 1'
+    ].join('\n')
+  )
+  assert.ok(rich.includes('<h4>四级标题</h4>'))
+  assert.ok(rich.includes('<hr />'))
+  assert.ok(rich.includes('<blockquote>第一行引用<br />第二行引用</blockquote>'))
+  assert.ok(rich.includes('class="md-task"'))
+  assert.ok(rich.includes('data-ext-url="https://example.com/docs"'))
+  assert.ok(rich.includes('<div class="code-wrap">') && rich.includes('const live = 1'))
+})
+
+test('clawca.copyText writes to host clipboard and reports failure cleanly', async () => {
+  const copied: string[] = []
+  let failNext = false
+  const host = mockHost({ settings: {} })
+  const worker = await mountWorker(
+    {
+      default: createWorkerActivator({
+        writeClipboard: async (text) => {
+          if (failNext) throw new Error('clipboard unavailable')
+          copied.push(text)
+        }
+      }),
+      deactivate
+    },
+    { host }
+  )
+  try {
+    const okRes = await worker.request('clawca.copyText', { text: '你好 Clawca\n| a | b |' })
+    assert.deepEqual(okRes, { ok: true })
+    assert.deepEqual(copied, ['你好 Clawca\n| a | b |'])
+
+    failNext = true
+    const errRes = await worker.request('clawca.copyText', { text: 'fail' })
+    assert.deepEqual(errRes, { ok: false })
+  } finally {
+    await worker.deactivate()
+  }
+})

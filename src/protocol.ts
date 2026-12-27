@@ -273,6 +273,7 @@ declare module 'orca' {
       output: { ok: boolean; reason?: string; automations: OrcaAutomationSummary[] }
     }
     'clawca.exportSkill': { output: { fileName: string; content: string } }
+    'clawca.copyText': { input: { text: string }; output: { ok: boolean } }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
     'clawca.sendMessage': {
       input: {

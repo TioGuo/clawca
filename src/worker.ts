@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -116,6 +117,69 @@ export interface WorkerRuntimeDeps {
   WebSocketImpl?: typeof WebSocket
   orcaCli?: OrcaCliAdapter
   chatPollIntervalMs?: number
+  writeClipboard?: (text: string) => Promise<void>
+}
+
+function runClipboardCommand(command: string, args: string[], text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ['pipe', 'ignore', 'pipe'],
+      windowsHide: true
+    })
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error('clipboard timeout'))
+    }, 5_000)
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve()
+      else reject(new Error(stderr.trim() || `${command} exited with ${code}`))
+    })
+    child.stdin?.end(Buffer.from(text, 'utf8'))
+  })
+}
+
+async function writeSystemClipboard(text: string): Promise<void> {
+  if (process.platform === 'win32') {
+    await runClipboardCommand(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[Console]::InputEncoding = [Text.Encoding]::UTF8; $v = [Console]::In.ReadToEnd(); if ($null -eq $v) { $v = '' }; Set-Clipboard -Value $v"
+      ],
+      text
+    )
+    return
+  }
+  if (process.platform === 'darwin') {
+    await runClipboardCommand('pbcopy', [], text)
+    return
+  }
+  const attempts: Array<[string, string[]]> = [
+    ['wl-copy', []],
+    ['xclip', ['-selection', 'clipboard']],
+    ['xsel', ['--clipboard', '--input']]
+  ]
+  let lastErr: unknown = new Error('no clipboard utility available')
+  for (const [cmd, args] of attempts) {
+    try {
+      await runClipboardCommand(cmd, args, text)
+      return
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  throw lastErr
 }
 
 let activeGatewayForDeactivate: PersistentGatewayClient | null = null
@@ -636,6 +700,7 @@ async function syncStatusBar(
 export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
   return function activate(orca: OrcaWorkerApi): void {
     const orcaCli = deps.orcaCli ?? createOrcaCliAdapter()
+    const writeClipboard = deps.writeClipboard ?? writeSystemClipboard
     const chatPollIntervalMs = deps.chatPollIntervalMs ?? 4_000
     // Suppress replayed finals, including local replies echoed after a reconnect.
     const recentRuns = new Set<string>()
@@ -1984,6 +2049,15 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       return {
         fileName: 'SKILL.md',
         content: buildOpenClawSkillMarkdown()
+      }
+    })
+
+    orca.panels.handle('clawca.copyText', async ({ text }: { text: string }) => {
+      try {
+        await writeClipboard(typeof text === 'string' ? text : String(text ?? ''))
+        return { ok: true }
+      } catch {
+        return { ok: false }
       }
     })
 
