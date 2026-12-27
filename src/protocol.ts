@@ -202,6 +202,36 @@ export type ChatMessage = {
   latencyMs?: number
 }
 
+export type OpenClawThinkingOption = {
+  id: string
+  label: string
+}
+
+export type OpenClawModelOption = {
+  /** Canonical model identifier suitable for sessions.patch (e.g. `anthropic/claude-sonnet-4`). */
+  id: string
+  name: string
+  provider: string
+  alias?: string
+  available?: boolean
+  reasoning?: boolean
+  thinkingLevels?: OpenClawThinkingOption[]
+  thinkingDefault?: string
+}
+
+export type SessionRuntimeOptions = {
+  model: string | null
+  thinkingLevel: string | null
+}
+
+export type ActiveSendState = {
+  active: boolean
+  serverUrl: string
+  sessionKey: string
+  userMessageId?: string
+  startedAt: number
+}
+
 export type OpenClawSessionSummary = {
   key: string
   title: string
@@ -209,6 +239,8 @@ export type OpenClawSessionSummary = {
   preview?: string
   pinned?: boolean
   localTitle?: string
+  model?: string | null
+  thinkingLevel?: string | null
 }
 
 export type ClawcaSnapshot = {
@@ -220,6 +252,9 @@ export type ClawcaSnapshot = {
   history: HistoryMeta
   team: TeamState
   node: NodeState
+  models?: OpenClawModelOption[]
+  sessionOptions?: SessionRuntimeOptions
+  sending?: ActiveSendState | null
 }
 
 declare module 'orca' {
@@ -275,6 +310,14 @@ declare module 'orca' {
     'clawca.exportSkill': { output: { fileName: string; content: string; setupPrompt: string } }
     'clawca.copyText': { input: { text: string }; output: { ok: boolean } }
     'clawca.syncTeamProtocol': { output: ClawcaSnapshot }
+    'clawca.listModels': {
+      input?: { refresh?: boolean }
+      output: { models: OpenClawModelOption[]; snapshot: ClawcaSnapshot }
+    }
+    'clawca.setSessionOptions': {
+      input: { model?: string | null; thinkingLevel?: string | null }
+      output: { ok: boolean; warning?: string; snapshot: ClawcaSnapshot }
+    }
     'clawca.sendMessage': {
       input: {
         text: string
@@ -282,6 +325,8 @@ declare module 'orca' {
         includeWorkspaceContext?: boolean
         includeTerminalOutput?: boolean
         terminalId?: string
+        /** When true, worker persists the user turn and runs the long task in the background to avoid Orca's 120s IPC limit. */
+        async?: boolean
       }
       output: ClawcaSnapshot
     }

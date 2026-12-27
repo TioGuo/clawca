@@ -2508,3 +2508,157 @@ test('clawca.copyText writes to host clipboard and reports failure cleanly', asy
     await worker.deactivate()
   }
 })
+
+test('long-running WS chat resets idle timeout on agent/status/delta activity', async () => {
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'chat.send') {
+      const sessionKey = (frame.params as { sessionKey: string }).sessionKey
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'long-run-1' } })
+      setTimeout(() => emit({ type: 'event', event: 'chat', payload: { sessionKey, runId: 'long-run-1', state: 'status', phase: 'waiting_for_model' } }), 35)
+      setTimeout(() => emit({ type: 'event', event: 'agent', payload: { sessionKey, runId: 'long-run-1', phase: 'tool' } }), 70)
+      setTimeout(() => emit({ type: 'event', event: 'chat', payload: { sessionKey, runId: 'long-run-1', state: 'delta', deltaText: 'working...' } }), 105)
+      setTimeout(() => emit({ type: 'event', event: 'chat', payload: { sessionKey, runId: 'long-run-1', state: 'final', message: { content: 'long task done' } } }), 140)
+    }
+  })
+
+  const result = await sendOpenClawChat(
+    {
+      serverUrl: 'wss://long.test',
+      protocol: 'gateway-ws',
+      sessionKey: 'agent:main:main',
+      model: 'openclaw:main',
+      timeoutMs: 80,
+      WebSocketImpl
+    },
+    [],
+    'run long task'
+  )
+  assert.equal(result.text, 'long task done')
+})
+
+test('async sendMessage returns immediately and finishes via stateChanged without hitting IPC timeout', async () => {
+  let finishTurn: (() => void) | null = null
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'chat.send') {
+      const sessionKey = (frame.params as { sessionKey: string }).sessionKey
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'async-run-1' } })
+      finishTurn = () => {
+        emit({ type: 'event', event: 'chat', payload: { sessionKey, runId: 'async-run-1', state: 'final', message: { content: 'background complete' } } })
+      }
+    }
+  })
+  const host = mockHost({ settings: { serverUrl: 'wss://async.test', protocol: 'gateway-ws' } })
+  const worker = await mountWorker({ default: createWorkerActivator({ WebSocketImpl }), deactivate }, { host })
+  try {
+    const immediate = await worker.request('clawca.sendMessage', { text: 'heavy job', async: true })
+    assert.equal(immediate.sending?.active, true)
+    assert.equal(immediate.messages.at(-1)?.content, 'heavy job')
+
+    for (let i = 0; i < 30 && !finishTurn; i++) await pause(10)
+    assert.ok(finishTurn, 'chat.send should have dispatched')
+    finishTurn!()
+
+    let finalState = await worker.request('clawca.state')
+    for (let i = 0; i < 30 && finalState.sending?.active; i++) {
+      await pause(10)
+      finalState = await worker.request('clawca.state')
+    }
+    assert.equal(finalState.sending, null)
+    assert.equal(finalState.messages.at(-1)?.content, 'background complete')
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('listModels and setSessionOptions patch Gateway session and pass thinking on chat.send', async () => {
+  const seenPatches: Array<Record<string, unknown>> = []
+  const seenChatSends: Array<Record<string, unknown>> = []
+  const { WebSocketImpl } = createMockWebSocketClass((frame, emit) => {
+    if (frame.method === 'connect') {
+      emit({ type: 'res', id: frame.id, ok: true, payload: { protocol: 3 } })
+      return
+    }
+    if (frame.method === 'models.list') {
+      emit({
+        type: 'res',
+        id: frame.id,
+        ok: true,
+        payload: {
+          models: [
+            {
+              id: 'claude-sonnet-4',
+              name: 'Claude Sonnet 4',
+              provider: 'anthropic',
+              available: true,
+              reasoning: true,
+              thinkingLevels: [
+                { id: 'off', label: 'Off' },
+                { id: 'high', label: 'High' }
+              ]
+            }
+          ]
+        }
+      })
+      return
+    }
+    if (frame.method === 'sessions.patch') {
+      seenPatches.push((frame.params as Record<string, unknown>) || {})
+      emit({ type: 'res', id: frame.id, ok: true, payload: { ok: true } })
+      return
+    }
+    if (frame.method === 'chat.send') {
+      const params = (frame.params as Record<string, unknown>) || {}
+      seenChatSends.push(params)
+      emit({ type: 'res', id: frame.id, ok: true, payload: { runId: 'think-run-1' } })
+      emit({
+        type: 'event',
+        event: 'chat',
+        payload: {
+          sessionKey: params.sessionKey,
+          runId: 'think-run-1',
+          state: 'final',
+          message: { content: 'reasoned reply' }
+        }
+      })
+    }
+  })
+
+  const host = mockHost({ settings: { serverUrl: 'wss://models.test', protocol: 'gateway-ws' } })
+  const worker = await mountWorker({ default: createWorkerActivator({ WebSocketImpl }), deactivate }, { host })
+  try {
+    const listed = await worker.request('clawca.listModels', { refresh: true })
+    assert.equal(listed.models.length, 1)
+    assert.equal(listed.models[0]?.id, 'anthropic/claude-sonnet-4')
+    assert.equal(listed.models[0]?.thinkingLevels?.length, 2)
+
+    const patched = await worker.request('clawca.setSessionOptions', {
+      model: 'anthropic/claude-sonnet-4',
+      thinkingLevel: 'high'
+    })
+    assert.equal(patched.ok, true)
+    assert.equal(patched.warning, undefined)
+    assert.deepEqual(seenPatches[0], {
+      key: 'agent:main:main',
+      model: 'anthropic/claude-sonnet-4',
+      thinkingLevel: 'high'
+    })
+    assert.deepEqual(patched.snapshot.sessionOptions, {
+      model: 'anthropic/claude-sonnet-4',
+      thinkingLevel: 'high'
+    })
+
+    const sent = await worker.request('clawca.sendMessage', { text: 'think hard' })
+    assert.equal(sent.messages.at(-1)?.content, 'reasoned reply')
+    assert.equal(seenChatSends[0]?.thinking, 'high')
+  } finally {
+    await worker.deactivate()
+  }
+})

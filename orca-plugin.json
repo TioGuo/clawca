@@ -106,12 +106,12 @@
       },
       {
         "key": "timeoutSeconds",
-        "title": "请求超时（秒）",
-        "description": "单次对话或探测请求的超时时间",
+        "title": "长时任务无响应超时（秒）",
+        "description": "等待 OpenClaw 新进展的最大静默时间（流式输出或工具执行期间自动续期）",
         "type": "integer",
-        "default": 60,
-        "minimum": 5,
-        "maximum": 120
+        "default": 300,
+        "minimum": 10,
+        "maximum": 3600
       },
       {
         "key": "godMode",

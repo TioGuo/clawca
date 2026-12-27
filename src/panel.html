@@ -937,6 +937,51 @@
         gap: 6px;
       }
 
+      .runtime-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .runtime-select {
+        flex: 1;
+        min-width: 0;
+        max-width: 100%;
+        height: 26px;
+        padding: 0 7px;
+        border-radius: 6px;
+        border: 1px solid var(--input-border);
+        background: var(--input-bg);
+        color: var(--fg);
+        font-size: 11px;
+        font-family: inherit;
+        outline: none;
+        cursor: pointer;
+        text-overflow: ellipsis;
+      }
+
+      .runtime-select.thinking {
+        flex: none;
+        width: auto;
+        max-width: 118px;
+      }
+
+      .runtime-select:focus {
+        border-color: var(--primary);
+      }
+
+      .runtime-select:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .runtime-refresh {
+        width: 26px;
+        height: 26px;
+        flex: none;
+      }
+
       .attach-item {
         display: inline-flex;
         align-items: center;
@@ -1474,6 +1519,16 @@
           </div>
           <div id="attachStrip" class="attach-strip hidden"></div>
           <div id="attachError" class="attach-error hidden"></div>
+          <div id="runtimeBar" class="runtime-bar">
+            <select id="modelSelect" class="runtime-select" aria-label="选择模型" title="切换当前会话模型（留空使用 OpenClaw 默认模型）">
+              <option value="">默认模型</option>
+            </select>
+            <select id="thinkingSelect" class="runtime-select thinking" aria-label="选择推理强度" title="切换当前会话推理/思考强度">
+              <option value="">推理：默认</option>
+            </select>
+            <button id="btnRefreshModels" class="icon-btn runtime-refresh" type="button" title="从云端刷新可用模型列表" aria-label="刷新模型列表">↻</button>
+          </div>
+          <div id="runtimeHint" class="attach-error hidden"></div>
           <input id="filePicker" type="file" multiple class="hidden" />
           <textarea
             id="draftInput"
@@ -1667,8 +1722,12 @@
                 <input id="sessionKeyInput" type="text" placeholder="agent:main:main" />
               </div>
               <div id="modelField" class="field">
-                <label for="modelInput">HTTP 模型名</label>
+                <label for="modelInput">HTTP 默认模型名</label>
                 <input id="modelInput" type="text" placeholder="openclaw:main" />
+              </div>
+              <div class="field">
+                <label for="timeoutInput">长时任务无响应超时（秒，10–3600）</label>
+                <input id="timeoutInput" type="number" min="10" max="3600" step="10" placeholder="300" />
               </div>
               <div class="row">
                 <button id="btnSaveAndTest" class="btn btn-primary" type="button">保存并测试连接</button>
@@ -1694,7 +1753,7 @@
             protocol: 'auto',
             sessionKey: 'agent:main:main',
             model: 'openclaw:main',
-            timeoutSeconds: 60,
+            timeoutSeconds: 300,
             hasToken: false,
             hasDeviceToken: false,
             deviceIdShort: null
@@ -1730,10 +1789,18 @@
             recentInvokes: [],
             eventsSentCount: 0,
             lastEventSentAt: null
-          }
+          },
+          models: [],
+          sessionOptions: { model: null, thinkingLevel: null },
+          sending: null
         },
         tab: 'chat',
         sending: false,
+        pendingSend: null,
+        loadingModels: false,
+        savingRuntime: false,
+        runtimeWarning: '',
+        loadedModelsServer: '',
         syncing: false,
         loadingMore: false,
         syncingProtocol: false,
@@ -1827,6 +1894,11 @@
         composer: $('composer'),
         attachStrip: $('attachStrip'),
         attachError: $('attachError'),
+        runtimeBar: $('runtimeBar'),
+        modelSelect: $('modelSelect'),
+        thinkingSelect: $('thinkingSelect'),
+        btnRefreshModels: $('btnRefreshModels'),
+        runtimeHint: $('runtimeHint'),
         filePicker: $('filePicker'),
         btnAttach: $('btnAttach'),
         btnContext: $('btnContext'),
@@ -1852,6 +1924,7 @@
         sessionKeyInput: $('sessionKeyInput'),
         modelField: $('modelField'),
         modelInput: $('modelInput'),
+        timeoutInput: $('timeoutInput'),
         btnSaveAndTest: $('btnSaveAndTest'),
         btnSaveOnly: $('btnSaveOnly'),
         btnClearCreds: $('btnClearCreds')
@@ -2490,7 +2563,166 @@
         els.protocolSelect.value = cfg.protocol || 'auto'
         els.sessionKeyInput.value = cfg.sessionKey || 'agent:main:main'
         els.modelInput.value = cfg.model || 'openclaw:main'
+        els.timeoutInput.value = String(cfg.timeoutSeconds || 300)
         updateProtocolVisibility()
+      }
+
+      const DEFAULT_THINKING_OPTIONS = [
+        { id: 'off', label: '关闭' },
+        { id: 'minimal', label: '极低' },
+        { id: 'low', label: '低' },
+        { id: 'medium', label: '中' },
+        { id: 'high', label: '高' },
+        { id: 'xhigh', label: '极高' },
+        { id: 'max', label: '最大' }
+      ]
+
+      const THINKING_LABEL_MAP = {
+        off: '关闭',
+        none: '关闭',
+        minimal: '极低',
+        low: '低',
+        medium: '中',
+        high: '高',
+        xhigh: '极高',
+        max: '最大',
+        adaptive: '自适应'
+      }
+
+      function formatThinkingLabel(id, rawLabel) {
+        const mapped = THINKING_LABEL_MAP[String(id || '').toLowerCase()]
+        if (mapped) return `推理：${mapped}`
+        return `推理：${rawLabel || id}`
+      }
+
+      function renderRuntimeControls() {
+        const cfg = state.snapshot.config
+        const hasServer = Boolean(cfg.serverUrl)
+        els.runtimeBar.classList.toggle('hidden', !hasServer)
+        if (!hasServer) {
+          els.runtimeHint.classList.add('hidden')
+          return
+        }
+
+        const models = Array.isArray(state.snapshot.models) ? state.snapshot.models : []
+        const sessionOpts = state.snapshot.sessionOptions || { model: null, thinkingLevel: null }
+        const selectedModel = sessionOpts.model || ''
+        const selectedThinking = sessionOpts.thinkingLevel || ''
+
+        els.modelSelect.innerHTML = ''
+        const defaultOpt = document.createElement('option')
+        defaultOpt.value = ''
+        defaultOpt.textContent =
+          cfg.protocol === 'openai-http' && cfg.model
+            ? `默认模型 (${cfg.model})`
+            : '默认模型'
+        els.modelSelect.appendChild(defaultOpt)
+
+        let matchedModel = null
+        for (const item of models) {
+          if (item.available === false) continue
+          const opt = document.createElement('option')
+          opt.value = item.id
+          const label =
+            item.name && item.name !== item.id
+              ? `${item.name} · ${item.provider}`
+              : item.id
+          opt.textContent = label
+          if (item.id === selectedModel) matchedModel = item
+          els.modelSelect.appendChild(opt)
+        }
+        if (selectedModel && !matchedModel) {
+          const customOpt = document.createElement('option')
+          customOpt.value = selectedModel
+          customOpt.textContent = selectedModel
+          els.modelSelect.appendChild(customOpt)
+        }
+        els.modelSelect.value = selectedModel
+        els.modelSelect.disabled = state.sending || state.savingRuntime
+
+        const thinkingChoices =
+          matchedModel && Array.isArray(matchedModel.thinkingLevels) && matchedModel.thinkingLevels.length > 0
+            ? matchedModel.thinkingLevels
+            : DEFAULT_THINKING_OPTIONS
+
+        els.thinkingSelect.innerHTML = ''
+        const defaultThink = document.createElement('option')
+        defaultThink.value = ''
+        defaultThink.textContent = '推理：默认'
+        els.thinkingSelect.appendChild(defaultThink)
+
+        let hasSelectedThinking = !selectedThinking
+        for (const level of thinkingChoices) {
+          const opt = document.createElement('option')
+          opt.value = level.id
+          opt.textContent = formatThinkingLabel(level.id, level.label)
+          if (level.id === selectedThinking) hasSelectedThinking = true
+          els.thinkingSelect.appendChild(opt)
+        }
+        if (selectedThinking && !hasSelectedThinking) {
+          const extra = document.createElement('option')
+          extra.value = selectedThinking
+          extra.textContent = formatThinkingLabel(selectedThinking, selectedThinking)
+          els.thinkingSelect.appendChild(extra)
+        }
+        els.thinkingSelect.value = selectedThinking
+        els.thinkingSelect.disabled = state.sending || state.savingRuntime
+        els.btnRefreshModels.disabled = state.loadingModels || state.sending
+        els.btnRefreshModels.title = state.loadingModels ? '正在拉取模型列表...' : '从云端刷新可用模型列表'
+
+        if (state.runtimeWarning) {
+          els.runtimeHint.textContent = state.runtimeWarning
+          els.runtimeHint.classList.remove('hidden')
+        } else {
+          els.runtimeHint.textContent = ''
+          els.runtimeHint.classList.add('hidden')
+        }
+      }
+
+      async function loadModels(refresh = false) {
+        const serverUrl = state.snapshot.config.serverUrl
+        if (!serverUrl || state.loadingModels) return
+        state.loadingModels = true
+        state.loadedModelsServer = serverUrl
+        renderRuntimeControls()
+        try {
+          const res = await orca.plugin.request(
+            'clawca.listModels',
+            { refresh },
+            { timeoutMs: 25_000 }
+          )
+          if (res && res.snapshot) {
+            state.snapshot = res.snapshot
+          }
+        } catch {
+          // Best-effort catalog fetch; manual default remains usable.
+        } finally {
+          state.loadingModels = false
+          renderRuntimeControls()
+        }
+      }
+
+      async function updateSessionOptions(patch) {
+        if (!state.snapshot.config.serverUrl || state.savingRuntime) return
+        state.savingRuntime = true
+        state.runtimeWarning = ''
+        renderRuntimeControls()
+        try {
+          const res = await orca.plugin.request('clawca.setSessionOptions', patch, {
+            timeoutMs: 20_000
+          })
+          if (res && res.snapshot) {
+            state.snapshot = res.snapshot
+          }
+          if (res && res.warning) {
+            state.runtimeWarning = `已本地记录选择，云端 sessions.patch 未接受：${res.warning}`
+          }
+        } catch (err) {
+          state.runtimeWarning = err instanceof Error ? err.message : String(err)
+        } finally {
+          state.savingRuntime = false
+          renderRuntimeControls()
+        }
       }
 
       function updateProtocolVisibility() {
@@ -3513,19 +3745,55 @@
         renderSessions()
         renderMessages(forceScroll)
         renderAttachments()
+        renderRuntimeControls()
         renderTeam()
         renderSettings()
+      }
+
+      function syncSendingFromSnapshot(next) {
+        const activeSend = next && next.sending && next.sending.active ? next.sending : null
+        const sameChat = Boolean(
+          activeSend &&
+            activeSend.serverUrl === next.config.serverUrl &&
+            activeSend.sessionKey === next.config.sessionKey
+        )
+        if (sameChat) {
+          state.sending = true
+          return
+        }
+        if (state.pendingSend) {
+          const ps = state.pendingSend
+          state.pendingSend = null
+          if (chatKey(next.config) === ps.key) {
+            const targetUser = ps.userMessageId
+              ? next.messages.find((m) => m.id === ps.userMessageId)
+              : [...next.messages].reverse().find((m) => m.role === 'user')
+            if (targetUser?.failedSend) ps.recover()
+            else if (!ps.retry && ps.key === composerKey && !els.draftInput.value) saveDraft(ps.key, '')
+            if (ps.previewUrls.some(Boolean) && targetUser) {
+              state.sentThumbnails.set(targetUser.id, ps.previewUrls)
+            }
+          }
+        }
+        if (state.sending && !activeSend) {
+          state.sending = false
+          state.streamingText = ''
+        }
       }
 
       async function loadInitialState() {
         const snapshot = await orca.plugin.request('clawca.state')
         state.snapshot = snapshot
+        syncSendingFromSnapshot(snapshot)
         hydrateSettingsForm()
         if (!snapshot.config.serverUrl) {
           setTab('settings')
         }
         renderAll(true)
 
+        if (snapshot.config.serverUrl) {
+          void loadModels(false)
+        }
         if (
           !state.didInitialSync &&
           snapshot.config.serverUrl &&
@@ -3704,6 +3972,13 @@
           }
           failedTurns.set(key, { text, files: pending, restored, terminal: attachTerminal })
         }
+        state.pendingSend = {
+          key,
+          retry: Boolean(retry),
+          previewUrls,
+          userMessageId: null,
+          recover
+        }
         renderAll(true)
 
         try {
@@ -3715,27 +3990,28 @@
               includeWorkspaceContext: Boolean(
                 !retry && state.includeWorkspaceContext && state.snapshot.workspace
               ),
-              includeTerminalOutput: attachTerminal
+              includeTerminalOutput: attachTerminal,
+              async: true
             },
-            { timeoutMs: 120_000 }
+            { timeoutMs: 30_000 }
           )
-          if (chatKey(snapshot.config) !== key) return
-          const lastUser = [...snapshot.messages].reverse().find((m) => m.role === 'user')
-          if (lastUser?.failedSend) recover()
-          else if (!retry && key === composerKey && !els.draftInput.value) saveDraft(key, '')
-          if (previewUrls.some(Boolean)) {
-            if (lastUser) {
-              state.sentThumbnails.set(lastUser.id, previewUrls)
-            }
+          if (state.pendingSend && snapshot.sending?.userMessageId) {
+            state.pendingSend.userMessageId = snapshot.sending.userMessageId
+          }
+          if (previewUrls.some(Boolean) && snapshot.sending?.userMessageId) {
+            state.sentThumbnails.set(snapshot.sending.userMessageId, previewUrls)
           }
           state.snapshot = snapshot
+          syncSendingFromSnapshot(snapshot)
+          renderAll(true)
         } catch (err) {
+          state.pendingSend = null
           recover()
-          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
-        } finally {
           state.sending = false
           state.streamingText = ''
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
           renderAll(true)
+        } finally {
           els.draftInput.focus()
         }
       }
@@ -3770,6 +4046,7 @@
           if (snapshot.connection.status === 'connected') {
             els.setupCodeInput.value = ''
             state.notice = { tone: 'success', text: snapshot.connection.detail }
+            void loadModels(true)
           } else {
             state.notice = { tone: 'danger', text: snapshot.connection.detail }
           }
@@ -3807,11 +4084,17 @@
       async function saveManualSettings(alsoTest) {
         state.notice = null
         const token = els.tokenInput.value.trim()
+        const rawTimeout = Number(els.timeoutInput.value)
+        const timeoutSeconds =
+          Number.isFinite(rawTimeout) && rawTimeout >= 10
+            ? Math.min(3600, Math.round(rawTimeout))
+            : undefined
         const snapshot = await orca.plugin.request('clawca.saveConfig', {
           serverUrl: els.urlInput.value.trim(),
           protocol: els.protocolSelect.value,
           sessionKey: els.sessionKeyInput.value.trim() || 'agent:main:main',
           model: els.modelInput.value.trim() || 'openclaw:main',
+          ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
           ...(token ? { token } : {})
         })
         els.tokenInput.value = ''
@@ -3819,9 +4102,11 @@
         hydrateSettingsForm()
         if (alsoTest && snapshot.config.serverUrl) {
           await testConnection()
+          void loadModels(true)
         } else {
           state.notice = { tone: 'success', text: '连接配置已保存' }
           renderAll(false)
+          if (snapshot.config.serverUrl) void loadModels(true)
         }
       }
 
@@ -4299,6 +4584,15 @@
 
       els.btnSend.addEventListener('click', () => void sendMessage())
       els.btnStop.addEventListener('click', () => void stopGeneration())
+      els.modelSelect.addEventListener('change', () => {
+        const val = els.modelSelect.value.trim()
+        void updateSessionOptions({ model: val || null })
+      })
+      els.thinkingSelect.addEventListener('change', () => {
+        const val = els.thinkingSelect.value.trim()
+        void updateSessionOptions({ thinkingLevel: val || null })
+      })
+      els.btnRefreshModels.addEventListener('click', () => void loadModels(true))
       els.btnClearChat.addEventListener('click', async () => {
         const snapshot = await orca.plugin.request('clawca.clearChat')
         failedTurns.delete(composerKey)
@@ -4348,8 +4642,13 @@
 
       // Live worker events
       orca.plugin.on('clawca.stateChanged', (next) => {
+        const wasSending = state.sending
         state.snapshot = next
-        renderAll(false)
+        syncSendingFromSnapshot(next)
+        if (next.config.serverUrl && next.config.serverUrl !== state.loadedModelsServer) {
+          void loadModels(false)
+        }
+        renderAll(wasSending && !state.sending)
       })
 
       orca.plugin.on('clawca.stream', ({ text, external }) => {

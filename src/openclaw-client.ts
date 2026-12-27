@@ -8,8 +8,10 @@ import {
   type ChatAttachmentInput,
   type ChatAttachmentMeta,
   type ChatMessage,
+  type OpenClawModelOption,
   type OpenClawProtocol,
-  type OpenClawSessionSummary
+  type OpenClawSessionSummary,
+  type OpenClawThinkingOption
 } from './protocol'
 import {
   buildDeviceAuthPayload,
@@ -28,6 +30,7 @@ export interface OpenClawClientOptions {
   preferredProtocol?: 'gateway-ws' | 'openai-http' | null
   sessionKey: string
   model: string
+  thinkingLevel?: string | null
   timeoutMs: number
   signal?: AbortSignal
   fetchImpl?: typeof fetch
@@ -70,10 +73,17 @@ export interface ChatHistoryLoadResult {
   issuedScopes?: string[]
 }
 
+export interface ModelsListResult {
+  models: OpenClawModelOption[]
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}
+
 export interface SendChatCallbacks {
   onDispatch?: () => void
   onDelta?: (partialText: string) => void
   onRunId?: (runId: string) => void
+  onActivity?: () => void
 }
 
 export class OpenClawError extends Error {
@@ -299,6 +309,7 @@ async function runEphemeralGatewaySession<T>(
       setMessageHandler: (fn: (frame: GatewayFrame) => void) => void
       resolve: (value: T) => void
       reject: (err: Error) => void
+      resetTimeout: () => void
     }
   ) => void
 ): Promise<T> {
@@ -358,16 +369,20 @@ async function runEphemeralGatewaySession<T>(
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    timeoutTimer = setTimeout(() => {
-      reject(
-        new OpenClawError(
-          'timeout',
-          connected
-            ? `等待 OpenClaw 回复超时（${Math.round(options.timeoutMs / 1000)}s）`
-            : `连接 OpenClaw Gateway 超时（${Math.round(options.timeoutMs / 1000)}s）`
+    const armTimeout = () => {
+      if (timeoutTimer !== null) clearTimeout(timeoutTimer)
+      timeoutTimer = setTimeout(() => {
+        reject(
+          new OpenClawError(
+            'timeout',
+            connected
+              ? `等待 OpenClaw 响应超时（无新进展已超过 ${Math.round(options.timeoutMs / 1000)}s，可在配置中调大超时时间）`
+              : `连接 OpenClaw Gateway 超时（${Math.round(options.timeoutMs / 1000)}s）`
+          )
         )
-      )
-    }, options.timeoutMs)
+      }, options.timeoutMs)
+    }
+    armTimeout()
 
     const sendConnect = (challengeNonce = '', challengeTs?: number) => {
       if (connectSent || settled) return
@@ -486,12 +501,14 @@ async function runEphemeralGatewaySession<T>(
         if (frame.type === 'res' && frame.id === connectId) {
           if (frame.ok) {
             connected = true
+            armTimeout()
             onConnected(ws, frame.payload, {
               setMessageHandler: (fn) => {
                 extraHandler = fn
               },
               resolve,
-              reject
+              reject,
+              resetTimeout: armTimeout
             })
           } else {
             const errText =
@@ -651,10 +668,26 @@ function createChatReceiver(
     reject(error)
   }
   const receive = (frame: GatewayFrame) => {
-    if (finished || frame.type !== 'event' || (frame.event !== 'chat' && frame.event !== 'chat.stream')) return
+    if (finished || frame.type !== 'event') return
     const p = frame.payload
-    if (!p || p.sessionKey !== sessionKey || typeof p.runId !== 'string' || !p.runId.trim()) return
+    if (!p || typeof p !== 'object') return
+
+    // Any agent / tool / thinking progress event for this session/run keeps the long-task watchdog alive.
+    if (frame.event !== 'chat' && frame.event !== 'chat.stream') {
+      const ev = String(frame.event || '')
+      if (ev === 'agent' || ev === 'tool' || ev.startsWith('agent.') || ev.startsWith('chat.')) {
+        const matchesRun = Boolean(runId && typeof p.runId === 'string' && p.runId === runId)
+        const matchesSession = p.sessionKey === sessionKey
+        if (matchesRun || (matchesSession && (!runId || !p.runId || p.runId === runId))) {
+          callbacks.onActivity?.()
+        }
+      }
+      return
+    }
+
+    if (p.sessionKey !== sessionKey || typeof p.runId !== 'string' || !p.runId.trim()) return
     if (!runId) {
+      callbacks.onActivity?.()
       earlySize += JSON.stringify(frame).length
       if (early.length >= 128 || earlySize > 1024 * 1024) {
         fail(new OpenClawError('protocol', '确认运行前收到过多事件，请核对云端历史'))
@@ -664,6 +697,7 @@ function createChatReceiver(
       return
     }
     if (p.runId !== runId) return
+    callbacks.onActivity?.()
     const message = p.message && typeof p.message === 'object' ? p.message as Record<string, unknown> : null
     const content = message ? extractTextFromContent(message.content) : ''
     if (content) latestText = content
@@ -695,6 +729,7 @@ function createChatReceiver(
       return
     }
     runId = id
+    callbacks.onActivity?.()
     callbacks.onRunId?.(id)
     for (const frame of early) receive(frame)
     early.length = 0
@@ -711,6 +746,7 @@ async function chatGatewayWs(
   const startedAt = Date.now()
   const idempotencyKey = options.idempotencyKey ?? randomId('idem')
   const sessionKey = options.sessionKey.trim() || 'agent:main:main'
+  const thinking = options.thinkingLevel?.trim() || undefined
   const rpcAttachments = formatRpcAttachments(attachments)
 
   if (options.persistentClient && !options.bootstrapToken) {
@@ -720,9 +756,13 @@ async function chatGatewayWs(
 
     return await new Promise<ChatResult>((resolve, reject) => {
       let settled = false
+      let timer: ReturnType<typeof setTimeout> | null = null
 
       const cleanup = () => {
-        clearTimeout(timer)
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
         options.signal?.removeEventListener('abort', onAbort)
         unsub()
       }
@@ -741,23 +781,41 @@ async function chatGatewayWs(
         reject(err)
       }
 
+      const armIdleTimer = () => {
+        if (settled) return
+        if (timer !== null) clearTimeout(timer)
+        timer = setTimeout(() => {
+          fail(
+            new OpenClawError(
+              'timeout',
+              `等待 OpenClaw 响应超时（无新进展已超过 ${Math.round(options.timeoutMs / 1000)}s，可在配置中调大超时时间）`
+            )
+          )
+        }, options.timeoutMs)
+      }
+
       const onAbort = () => fail(new OpenClawError('timeout', '请求已取消'))
       if (options.signal?.aborted) {
         reject(new OpenClawError('timeout', '请求已取消'))
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
+      armIdleTimer()
 
-      const timer = setTimeout(() => {
-        fail(
-          new OpenClawError(
-            'timeout',
-            `等待 OpenClaw 回复超时（${Math.round(options.timeoutMs / 1000)}s）`
-          )
-        )
-      }, options.timeoutMs)
-
-      const receiver = createChatReceiver(sessionKey, startedAt, hello, callbacks, done, fail)
+      const receiver = createChatReceiver(
+        sessionKey,
+        startedAt,
+        hello,
+        {
+          ...callbacks,
+          onActivity: () => {
+            armIdleTimer()
+            callbacks.onActivity?.()
+          }
+        },
+        done,
+        fail
+      )
       const unsub = client.addEventListener(receiver.receive)
 
       callbacks.onDispatch?.()
@@ -768,6 +826,7 @@ async function chatGatewayWs(
           {
             sessionKey,
             message: text,
+            ...(thinking ? { thinking } : {}),
             ...(rpcAttachments ? { attachments: rpcAttachments } : {}),
             idempotencyKey
           },
@@ -787,9 +846,22 @@ async function chatGatewayWs(
   const chatReqId = randomId('chat')
   return await runEphemeralGatewaySession<ChatResult>(
     options,
-    (ws, helloPayload, { setMessageHandler, resolve, reject }) => {
+    (ws, helloPayload, { setMessageHandler, resolve, reject, resetTimeout }) => {
       const issued = extractIssuedAuth(helloPayload)
-      const receiver = createChatReceiver(sessionKey, startedAt, issued, callbacks, resolve, reject)
+      const receiver = createChatReceiver(
+        sessionKey,
+        startedAt,
+        issued,
+        {
+          ...callbacks,
+          onActivity: () => {
+            resetTimeout()
+            callbacks.onActivity?.()
+          }
+        },
+        resolve,
+        reject
+      )
       setMessageHandler((frame) => {
         if (frame.type === 'res' && frame.id === chatReqId) {
           if (!frame.ok) {
@@ -818,6 +890,7 @@ async function chatGatewayWs(
         params: {
           sessionKey,
           message: text,
+          ...(thinking ? { thinking } : {}),
           ...(rpcAttachments ? { attachments: rpcAttachments } : {}),
           idempotencyKey
         }
@@ -888,11 +961,32 @@ export async function listOpenClawSessions(
           ? rec.lastMessage.trim()
           : ''
 
+    const rawModel =
+      typeof rec.modelOverride === 'string' && rec.modelOverride.trim()
+        ? rec.modelOverride.trim()
+        : typeof rec.model === 'string' && rec.model.trim()
+          ? rec.model.trim()
+          : null
+    const rawProvider =
+      typeof rec.providerOverride === 'string' && rec.providerOverride.trim()
+        ? rec.providerOverride.trim()
+        : typeof rec.modelProvider === 'string' && rec.modelProvider.trim()
+          ? rec.modelProvider.trim()
+          : null
+    const sessionModel =
+      rawModel && rawProvider && !rawModel.includes('/') ? `${rawProvider}/${rawModel}` : rawModel
+    const sessionThinking =
+      typeof rec.thinkingLevel === 'string' && rec.thinkingLevel.trim()
+        ? rec.thinkingLevel.trim()
+        : null
+
     sessions.push({
       key,
       title,
       updatedAt,
-      ...(preview ? { preview } : {})
+      ...(preview ? { preview } : {}),
+      ...(sessionModel ? { model: sessionModel } : {}),
+      ...(sessionThinking ? { thinkingLevel: sessionThinking } : {})
     })
   }
 
@@ -987,6 +1081,161 @@ export async function abortOpenClawChat(
   await callGatewayRpc(options, 'chat.abort', {
     sessionKey: sessionKey.trim() || 'agent:main:main'
   })
+}
+
+function parseThinkingLevels(raw: unknown): OpenClawThinkingOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: OpenClawThinkingOption[] = []
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ id: item.trim(), label: item.trim() })
+    } else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>
+      const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+      if (!id) continue
+      const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : id
+      out.push({ id, label })
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export async function listOpenClawModels(
+  options: OpenClawClientOptions,
+  refresh = false
+): Promise<ModelsListResult> {
+  normalizeBaseUrl(options.serverUrl)
+  const useHttp =
+    options.protocol === 'openai-http' ||
+    (options.protocol === 'auto' &&
+      (options.preferredProtocol === 'openai-http' || isExplicitHttpChatUrl(options.serverUrl)))
+
+  if (useHttp) {
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch
+    const { modelsUrl } = deriveHttpEndpoints(options.serverUrl)
+    const headers = buildAuthHeaders(options.token)
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      modelsUrl,
+      { method: 'GET', headers },
+      Math.min(options.timeoutMs, 20_000),
+      options.signal
+    )
+    if (!res.ok) {
+      throw new OpenClawError(
+        res.status === 401 || res.status === 403 ? 'auth' : 'server',
+        `读取模型列表失败（HTTP ${res.status}）`
+      )
+    }
+    let json: Record<string, unknown> = {}
+    try {
+      json = JSON.parse(res.bodyText || '{}') as Record<string, unknown>
+    } catch {
+      json = {}
+    }
+    const rawList = Array.isArray(json.data)
+      ? json.data
+      : Array.isArray(json.models)
+        ? json.models
+        : []
+    const models: OpenClawModelOption[] = []
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+      if (!id) continue
+      const provider =
+        typeof rec.owned_by === 'string' && rec.owned_by.trim()
+          ? rec.owned_by.trim()
+          : id.includes('/')
+            ? id.split('/')[0]!
+            : 'openai'
+      models.push({
+        id,
+        name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id,
+        provider,
+        available: true
+      })
+    }
+    return { models }
+  }
+
+  const params: Record<string, unknown> = {}
+  const sessionKey = options.sessionKey.trim()
+  if (sessionKey) params.sessionKey = sessionKey
+  if (refresh) params.refresh = true
+
+  const { payload, issuedDeviceToken, issuedScopes } = await callGatewayRpc(
+    options,
+    'models.list',
+    params
+  )
+
+  const rawModels = Array.isArray(payload?.models) ? payload.models : []
+  const seen = new Set<string>()
+  const models: OpenClawModelOption[] = []
+  for (const item of rawModels) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : ''
+    if (!rawId) continue
+    const provider = typeof rec.provider === 'string' ? rec.provider.trim() : ''
+    const fullId = provider && !rawId.includes('/') ? `${provider}/${rawId}` : rawId
+    if (seen.has(fullId)) continue
+    seen.add(fullId)
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : rawId
+    const alias = typeof rec.alias === 'string' && rec.alias.trim() ? rec.alias.trim() : undefined
+    const thinkingLevels = parseThinkingLevels(rec.thinkingLevels)
+    const thinkingDefault =
+      typeof rec.thinkingDefault === 'string' && rec.thinkingDefault.trim()
+        ? rec.thinkingDefault.trim()
+        : undefined
+    models.push({
+      id: fullId,
+      name,
+      provider: provider || (fullId.includes('/') ? fullId.split('/')[0]! : 'openclaw'),
+      ...(alias ? { alias } : {}),
+      ...(typeof rec.available === 'boolean' ? { available: rec.available } : {}),
+      ...(typeof rec.reasoning === 'boolean' ? { reasoning: rec.reasoning } : {}),
+      ...(thinkingLevels ? { thinkingLevels } : {}),
+      ...(thinkingDefault ? { thinkingDefault } : {})
+    })
+  }
+
+  return {
+    models,
+    ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
+    ...(issuedScopes ? { issuedScopes } : {})
+  }
+}
+
+export async function patchOpenClawSession(
+  options: OpenClawClientOptions,
+  patch: { model?: string | null; thinkingLevel?: string | null }
+): Promise<{
+  issuedDeviceToken?: string
+  issuedScopes?: string[]
+}> {
+  normalizeBaseUrl(options.serverUrl)
+  const params: Record<string, unknown> = {
+    key: options.sessionKey.trim() || 'agent:main:main'
+  }
+  if (patch.model !== undefined) {
+    params.model = patch.model && patch.model.trim() ? patch.model.trim() : null
+  }
+  if (patch.thinkingLevel !== undefined) {
+    params.thinkingLevel =
+      patch.thinkingLevel && patch.thinkingLevel.trim() ? patch.thinkingLevel.trim() : null
+  }
+  const { issuedDeviceToken, issuedScopes } = await callGatewayRpc(
+    options,
+    'sessions.patch',
+    params
+  )
+  return {
+    ...(issuedDeviceToken ? { issuedDeviceToken } : {}),
+    ...(issuedScopes ? { issuedScopes } : {})
+  }
 }
 
 function buildAuthHeaders(token?: string | null): Record<string, string> {
@@ -1149,6 +1398,18 @@ async function chatOpenAiHttp(
   const userContent = buildHttpUserContent(text, attachments)
   recentMessages.push({ role: 'user', content: userContent })
 
+  const rawThinking = options.thinkingLevel?.trim().toLowerCase()
+  const httpReasoningEffort =
+    rawThinking === 'minimal' ||
+    rawThinking === 'low' ||
+    rawThinking === 'medium' ||
+    rawThinking === 'high' ||
+    rawThinking === 'xhigh'
+      ? rawThinking
+      : rawThinking === 'max'
+        ? 'high'
+        : undefined
+
   if (options.beforeDispatch) await options.beforeDispatch()
   const res = await fetchWithTimeout(
     fetchImpl,
@@ -1159,7 +1420,8 @@ async function chatOpenAiHttp(
       body: JSON.stringify({
         model: options.model.trim() || 'openclaw:main',
         messages: recentMessages,
-        stream: false
+        stream: false,
+        ...(httpReasoningEffort ? { reasoning_effort: httpReasoningEffort } : {})
       })
     },
     options.timeoutMs,
