@@ -2415,9 +2415,14 @@ test('panel Markdown renders GFM tables, extended syntax, and unclosed streaming
   const start = html.indexOf('function escapeHtml(str)')
   const end = html.indexOf('function execCommandCopy(text)')
   assert.ok(start > 0 && end > start)
-  const renderMarkdown = new Function(`${html.slice(start, end)}; return renderMarkdown`)() as (
-    md: string
-  ) => string
+  const { renderMarkdown, parseLearnedNotice } = new Function(
+    `${html.slice(start, end)}; return { renderMarkdown, parseLearnedNotice }`
+  )() as {
+    renderMarkdown: (md: string) => string
+    parseLearnedNotice: (
+      text: string
+    ) => { action: string; skill: string; detail: string; canUndo: boolean } | null
+  }
 
   const tableMd = [
     '| 平台 | 开户费 | 个人免执照 |',
@@ -2461,6 +2466,18 @@ test('panel Markdown renders GFM tables, extended syntax, and unclosed streaming
   assert.ok(rich.includes('class="md-task"'))
   assert.ok(rich.includes('data-ext-url="https://example.com/docs"'))
   assert.ok(rich.includes('<div class="code-wrap">') && rich.includes('const live = 1'))
+
+  const learned = parseLearnedNotice(
+    '💾 Learned: updated `compare-payable-plans` (补充收款渠道核验：免月费不等于免开户费，能下单也不代表易支付完整兼容。). Say "undo" to revert this skill change.'
+  )
+  assert.deepEqual(learned, {
+    action: '更新',
+    skill: 'compare-payable-plans',
+    detail: '补充收款渠道核验：免月费不等于免开户费，能下单也不代表易支付完整兼容。',
+    canUndo: true
+  })
+  assert.equal(parseLearnedNotice('普通回复里提到了 Learned: updated foo'), null)
+  assert.equal(parseLearnedNotice('Learned: updated `a`.\n\n第二段正文'), null)
 })
 
 test('clawca.copyText writes to host clipboard and reports failure cleanly', async () => {

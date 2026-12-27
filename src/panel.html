@@ -835,6 +835,101 @@
         font-size: 12px;
       }
 
+      /* Compact OpenClaw Learned skill divider */
+      .learned-row {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+        margin: 4px 0;
+        width: 100%;
+      }
+      .learned-line {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        color: var(--muted-fg);
+        font-size: 11.5px;
+      }
+      .learned-line::before,
+      .learned-line::after {
+        content: '';
+        flex: 1;
+        height: 1px;
+        background: var(--border);
+        min-width: 12px;
+      }
+      .learned-main {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .learned-icon {
+        width: 13px;
+        height: 13px;
+        flex: none;
+        opacity: 0.85;
+      }
+      .learned-skill {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--fg);
+        opacity: 0.92;
+      }
+      .learned-toggle {
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        padding: 1px 4px;
+        border-radius: 4px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+      }
+      .learned-toggle:hover {
+        color: var(--fg);
+        background: var(--accent);
+      }
+      .learned-undo {
+        border: none;
+        background: transparent;
+        color: var(--muted-fg);
+        font-size: 11.5px;
+        font-family: inherit;
+        padding: 1px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex: none;
+      }
+      .learned-undo:hover:not(:disabled) {
+        background: var(--accent);
+        color: var(--fg);
+      }
+      .learned-undo:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .learned-detail {
+        max-width: 92%;
+        font-size: 11px;
+        color: var(--muted-fg);
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 9px;
+        line-height: 1.45;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
       /* Pending attachment strip */
       .attach-strip {
         display: flex;
@@ -2057,6 +2152,45 @@
           .join('')
       }
 
+      const LEARNED_ACTION_LABELS = {
+        updated: '更新',
+        update: '更新',
+        created: '新增',
+        create: '新增',
+        added: '新增',
+        add: '新增',
+        saved: '保存',
+        save: '保存',
+        learned: '记录',
+        refined: '优化',
+        merged: '合并',
+        removed: '移除',
+        deleted: '删除',
+        reverted: '已撤销'
+      }
+
+      function parseLearnedNotice(text) {
+        const raw = String(text || '').trim()
+        if (!raw || raw.includes('\n\n')) return null
+        const m = raw.match(
+          /^(?:[\p{Extended_Pictographic}\uFE0F]\s*){0,2}Learned:\s*([a-zA-Z]+)\s+(?:`([^`\n]+)`|([a-zA-Z0-9._/-]+))(?:\s*\(([\s\S]*?)\))?\.?\s*(.*)$/iu
+        )
+        if (!m) return null
+        const actionKey = m[1].toLowerCase()
+        const skill = (m[2] || m[3] || '').trim()
+        const detail = (m[4] || '').trim()
+        const tail = (m[5] || '').trim()
+        if (!skill) return null
+        const undoMatch = tail.match(/(?:say|reply)\s+["'“”]?undo["'“”]?\s+to\s+revert/i)
+        if (tail && !undoMatch) return null
+        return {
+          action: LEARNED_ACTION_LABELS[actionKey] || m[1],
+          skill,
+          detail,
+          canUndo: Boolean(undoMatch) && actionKey !== 'reverted'
+        }
+      }
+
       function execCommandCopy(text) {
         const active = document.activeElement
         const ta = document.createElement('textarea')
@@ -2581,6 +2715,53 @@
         }
 
         for (const msg of msgs) {
+          const learned = msg.role === 'assistant' && !msg.error ? parseLearnedNotice(msg.content) : null
+          if (learned) {
+            const wrap = document.createElement('div')
+            wrap.className = 'learned-row'
+            const line = document.createElement('div')
+            line.className = 'learned-line'
+            const main = document.createElement('div')
+            main.className = 'learned-main'
+
+            const labelEl = document.createElement(learned.detail ? 'button' : 'span')
+            labelEl.className = learned.detail ? 'learned-toggle' : 'learned-main'
+            if (learned.detail) {
+              labelEl.type = 'button'
+              labelEl.title = `${learned.detail}（点击展开详情）`
+            }
+            labelEl.innerHTML = `<svg class="learned-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg><span>已学习 · ${escapeHtml(learned.action)}</span><span class="learned-skill">${escapeHtml(learned.skill)}</span>`
+            main.appendChild(labelEl)
+
+            if (learned.canUndo) {
+              const undoBtn = document.createElement('button')
+              undoBtn.className = 'learned-undo'
+              undoBtn.type = 'button'
+              undoBtn.disabled = state.sending || state.syncing
+              undoBtn.title = '发送 "undo" 撤销此次技能变更'
+              undoBtn.innerHTML = `<svg class="learned-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>撤销</span>`
+              undoBtn.addEventListener('click', () => {
+                if (state.sending || state.syncing) return
+                void sendMessage({ text: 'undo', files: [], restored: false, terminal: false })
+              })
+              main.appendChild(undoBtn)
+            }
+
+            line.appendChild(main)
+            wrap.appendChild(line)
+
+            if (learned.detail) {
+              const detailEl = document.createElement('div')
+              detailEl.className = 'learned-detail hidden'
+              detailEl.textContent = learned.detail
+              labelEl.addEventListener('click', () => detailEl.classList.toggle('hidden'))
+              wrap.appendChild(detailEl)
+            }
+
+            frag.appendChild(wrap)
+            continue
+          }
+
           const row = document.createElement('div')
           row.className = `msg-row ${msg.error ? 'error' : msg.role}`
 
