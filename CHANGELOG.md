@@ -11,6 +11,23 @@
 
 ---
 
+## [1.0.5] - 2026-12-27
+
+本版本未新增权限，从 `v1.0.2`–`v1.0.4` 升级无需重新配对。
+
+### 优化与修复
+
+- **Markdown 渲染全面升级**：支持 GFM 表格（含左/中/右对齐、横向滚动与表底「复制表格」按钮）、`h1`–`h6` 标题、分隔线（`---`）、多行引用合并、任务列表（`- [ ]` / `- [x]`）、删除线（`~~text~~`）、粗斜体、裸链接自动识别、同段落单换行合并以及流式输出期间未闭合代码块的实时渲染。
+- **修复沙盒面板复制失效**：当 Orca 沙盒 iframe 拦截 `navigator.clipboard.writeText` 时，自动依次回退到 `document.execCommand('copy')` 与 Worker 本机剪贴板写入（`clawca.copyText`），覆盖消息复制、代码块复制、表格复制、命令白名单与 OpenClaw Skill 复制；同时显式启用消息正文的鼠标选中复制（`user-select: text`）。
+
+### 验证
+
+- 新增 Markdown 表格/扩展语法与 `clawca.copyText` 单元测试，全部 33 项测试与 `orca plugin validate / check` 通过。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.0.4...v1.0.5)
+
+---
+
 ## [1.0.4] - 2026-12-27
 
 本版本未新增权限，从 `v1.0.2` 或 `v1.0.3` 升级无需重新配对。
