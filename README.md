@@ -108,6 +108,7 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | **超时取消、历史分页与流式渲染** | HTTP 全程超时与取消、500 条以上独立分页与搜索、单气泡按帧合并流式渲染 | ✅ `v1.0.3` 已完成 |
 | **Windows CLI 路径解析修复** | 优先定位内置 `resources/bin/orca.exe` 并剥离 `ELECTRON_RUN_AS_NODE`，修复本机扫描误命中 `Orca.exe` | ✅ `v1.0.4` 已完成 |
 | **Markdown 表格与剪贴板修复** | GFM 表格/任务列表/删除线/未闭合代码块渲染 + 沙盒面板三层剪贴板回退（含 Worker 原生复制） | ✅ `v1.0.5` 已完成 |
+| **一键自动配置与已学习分割条** | 「让 OpenClaw 自动配置」两步安装 Skill 与白名单 + `Learned` 技能学习消息精简分割条与一键撤销 | ✅ `v1.0.6` 已完成 |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 

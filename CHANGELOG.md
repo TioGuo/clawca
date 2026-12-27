@@ -11,6 +11,23 @@
 
 ---
 
+## [1.0.6] - 2026-12-27
+
+本版本未新增权限，从 `v1.0.2`–`v1.0.5` 升级无需重新配对。
+
+### 新增与优化
+
+- **一键让 OpenClaw 自动配置**（[god-protocol.ts](./src/god-protocol.ts)、[worker.ts](./src/worker.ts)、[panel.html](./src/panel.html)）：在「军团 → OpenClaw Node 远程直控」新增 **「让 OpenClaw 自动配置」** 按钮，点击后自动切换到对话页并发送两步指令，让云端 OpenClaw 自动安装 `skills/clawca-orca/SKILL.md` 并把 13 条 `orca.*` 命令合并进 `gateway.nodes.commands.allow` 后重载 Gateway。
+- **OpenClaw「已学习」消息精简样式**（[panel.html](./src/panel.html)）：将 OpenClaw 发出的 `Learned: updated <skill> (...). Say "undo" to revert...` 技能学习提示渲染为居中细线分割条（`已学习 · 更新 <skill>` + 一键 **「撤销」** 按钮），点击文字可展开查看学习摘要，点击「撤销」直接发送 `"undo"`。
+
+### 验证
+
+- 补充 `setupPrompt` 与 `parseLearnedNotice` 单元测试，全部 33 项测试与 `orca plugin validate / check` 通过。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.0.5...v1.0.6)
+
+---
+
 ## [1.0.5] - 2026-12-27
 
 本版本未新增权限，从 `v1.0.2`–`v1.0.4` 升级无需重新配对。
