@@ -107,6 +107,7 @@
 Clawca/
 ├── AGENTS.md                 # 本文件：AI 智能体协作与发布规范
 ├── README.md                 # 项目主页与快速上手
+├── LICENSE                   # MIT 许可证全文
 ├── CHANGELOG.md              # 版本变更记录（按 SemVer 维护）
 ├── orca-plugin.json          # Orca 插件清单（v2, trusted-worker + html 聊天面板）
 ├── tsconfig.json             # 继承 .orca/types/tsconfig.json（由 orca plugin types 生成）
