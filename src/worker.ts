@@ -6,6 +6,7 @@ import {
   PersistentGatewayClient
 } from './gateway-session'
 import {
+  buildOpenClawAutoSetupPrompt,
   buildOpenClawSkillMarkdown,
   coerceGodCommand,
   describeGodCommand,
@@ -2048,7 +2049,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     orca.panels.handle('clawca.exportSkill', async () => {
       return {
         fileName: 'SKILL.md',
-        content: buildOpenClawSkillMarkdown()
+        content: buildOpenClawSkillMarkdown(),
+        setupPrompt: buildOpenClawAutoSetupPrompt(ORCA_NODE_COMMANDS)
       }
     })
 

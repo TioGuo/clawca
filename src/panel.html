@@ -1445,6 +1445,7 @@
             <div class="row">
               <button id="btnNodeToggle" class="btn btn-primary btn-xs" type="button">启用 Node 直控</button>
               <button id="btnNodeReconnect" class="btn btn-xs hidden" type="button">重连</button>
+              <button id="btnAutoSetupOpenClaw" class="btn btn-xs" type="button" title="发消息让云端 OpenClaw 自动安装 Skill 并配置命令白名单">让 OpenClaw 自动配置</button>
               <button id="btnCopyNodeAllow" class="btn btn-ghost btn-xs" type="button" title="复制 OpenClaw Gateway 命令白名单 JSON">复制命令白名单</button>
             </div>
             <details id="nodePairDetails" class="node-pair-box">
@@ -1700,6 +1701,7 @@
         nodeDetailText: $('nodeDetailText'),
         btnNodeToggle: $('btnNodeToggle'),
         btnNodeReconnect: $('btnNodeReconnect'),
+        btnAutoSetupOpenClaw: $('btnAutoSetupOpenClaw'),
         btnCopyNodeAllow: $('btnCopyNodeAllow'),
         nodeDeviceMeta: $('nodeDeviceMeta'),
         nodeSetupCodeInput: $('nodeSetupCodeInput'),
@@ -3111,6 +3113,7 @@
 
         els.btnNodeToggle.disabled = state.nodeBusy || (!node.enabled && !canEnable)
         els.btnNodeToggle.className = node.enabled ? 'btn btn-danger btn-xs' : 'btn btn-primary btn-xs'
+        els.btnAutoSetupOpenClaw.disabled = !cfg.serverUrl || state.sending || state.syncing
         els.btnNodeToggle.textContent = state.nodeBusy
           ? '处理中...'
           : node.enabled
@@ -3934,6 +3937,19 @@
       els.btnRefreshAutomations.addEventListener('click', () => void loadAutomations())
       els.btnNodeToggle.addEventListener('click', () => void toggleNodeEnabled())
       els.btnNodeReconnect.addEventListener('click', () => void reconnectNode())
+      els.btnAutoSetupOpenClaw.addEventListener('click', async () => {
+        if (!state.snapshot.config.serverUrl || state.sending || state.syncing) return
+        try {
+          const res = await orca.plugin.request('clawca.exportSkill')
+          if (res && res.setupPrompt) {
+            setTab('chat')
+            void sendMessage({ text: res.setupPrompt, files: [], restored: false, terminal: false })
+          }
+        } catch (err) {
+          state.notice = { tone: 'danger', text: err instanceof Error ? err.message : String(err) }
+          renderSettings()
+        }
+      })
       els.btnPairNodeCode.addEventListener('click', () => void pairNodeWithSetupCode())
       els.btnClearNodeToken.addEventListener('click', () => void clearNodeToken())
       els.nodeSetupCodeInput.addEventListener('input', () => renderNode())

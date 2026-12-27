@@ -2044,8 +2044,12 @@ test('exports clawca-orca OpenClaw Skill covering all registered Node commands a
   const exported = await worker.request('clawca.exportSkill')
   assert.equal(exported.fileName, 'SKILL.md')
   assert.ok(exported.content.includes('name: clawca-orca'))
+  assert.ok(exported.setupPrompt.includes('skills/clawca-orca/SKILL.md'))
+  assert.ok(exported.setupPrompt.includes('gateway.nodes.commands.allow'))
+  assert.ok(!exported.setupPrompt.includes('setup code'))
   for (const cmd of ORCA_NODE_COMMANDS) {
     assert.ok(exported.content.includes(cmd), `Skill missing command ${cmd}`)
+    assert.ok(exported.setupPrompt.includes(cmd), `Setup prompt missing command ${cmd}`)
   }
   await worker.deactivate()
 })

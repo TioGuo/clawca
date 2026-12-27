@@ -435,3 +435,13 @@ Inside an active Clawca chat session, emit one or more \`\`\`clawca JSON blocks:
 5. **Respect approval mode**: If a mutating command returns \`APPROVAL_REQUIRED\`, inform the user to approve it in Clawca on their computer (or switch to full-auto God mode).
 `
 }
+
+export function buildOpenClawAutoSetupPrompt(commands: readonly string[]): string {
+  return [
+    '请帮我自动配置 Clawca（Orca Node 远程直控），按以下 2 步执行并回报结果：',
+    '',
+    '1. 安装 Skill：下载 https://raw.githubusercontent.com/TioGuo/clawca/main/skills/clawca-orca/SKILL.md 保存到你的 skills/clawca-orca/SKILL.md（如 GitHub 直连慢可用 https://gh-proxy.com/ 前缀）。',
+    '2. 配置命令白名单：把以下 commands 合并进你的 openclaw.json 的 gateway.nodes.commands.allow（不要覆盖原有条目），并重载或重启 Gateway：',
+    `   ${commands.join(', ')}`
+  ].join('\n')
+}
