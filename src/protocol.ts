@@ -1,6 +1,6 @@
 // Shared panel <-> worker contract and domain types for Clawca.
 
-export const CLAWCA_VERSION = '1.0.4'
+export const CLAWCA_VERSION = '1.0.5'
 
 export type OpenClawProtocol = 'auto' | 'gateway-ws' | 'openai-http'
 export type ActiveProtocol = 'gateway-ws' | 'openai-http' | null
