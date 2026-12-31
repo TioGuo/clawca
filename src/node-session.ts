@@ -5,6 +5,7 @@ import {
   signDeviceAuthPayload,
   type DeviceIdentity
 } from './setup-code'
+import { assertTlsFingerprint, redactSensitiveText, redactUrl } from './security'
 
 export const ORCA_NODE_CAPS = ['orca'] as const
 
@@ -33,6 +34,7 @@ export interface NodeConnectionConfig {
   bootstrapToken?: string | null
   deviceToken?: string | null
   deviceIdentity: DeviceIdentity
+  tlsFingerprint?: string
   timeoutMs: number
   displayName?: string
   version?: string
@@ -129,7 +131,8 @@ function nodeConfigSignature(cfg: NodeConnectionConfig): string {
     cfg.token ?? '',
     cfg.bootstrapToken ?? '',
     cfg.deviceToken ?? '',
-    cfg.deviceIdentity.deviceId
+    cfg.deviceIdentity.deviceId,
+    cfg.tlsFingerprint ?? ''
   ])
 }
 
@@ -356,10 +359,18 @@ export class OpenClawNodeClient {
       })
   }
 
-  private openAndHandshake(cfg: NodeConnectionConfig): Promise<NodeHelloInfo> {
+  private async openAndHandshake(cfg: NodeConnectionConfig): Promise<NodeHelloInfo> {
     const WsCtor = this.WebSocketImpl ?? globalThis.WebSocket
     if (typeof WsCtor !== 'function') {
-      return Promise.reject(new Error('当前运行时不支持 WebSocket'))
+      throw new Error('当前运行时不支持 WebSocket')
+    }
+
+    try {
+      await assertTlsFingerprint(cfg.wsUrl, cfg.tlsFingerprint, cfg.timeoutMs)
+    } catch (err) {
+      const detail = redactSensitiveText(err)
+      this.callbacks.onStatus?.('error', detail)
+      throw new Error(detail)
     }
 
     const startedAt = Date.now()
@@ -488,7 +499,7 @@ export class OpenClawNodeClient {
           ws.send(JSON.stringify(frame))
         } catch (err) {
           failHandshake(
-            new Error(`发送 Node 握手失败：${err instanceof Error ? err.message : String(err)}`)
+            new Error(`发送 Node 握手失败：${redactSensitiveText(err)}`)
           )
         }
       }
@@ -541,7 +552,7 @@ export class OpenClawNodeClient {
                   : frame.error?.message || 'Node 握手被拒绝'
               const pairing = looksLikePairingRequired(errText)
               failHandshake(
-                new Error(formatNodeHandshakeError(errText)),
+                new Error(formatNodeHandshakeError(redactSensitiveText(errText))),
                 pairing ? 'pairing' : 'error',
                 looksLikeAuthFailure(errText)
               )
@@ -557,12 +568,12 @@ export class OpenClawNodeClient {
 
       ws.addEventListener('error', () => {
         if (!handshakeSettled) {
-          failHandshake(new Error(`无法建立 OpenClaw Node WebSocket 连接到 ${cfg.wsUrl}`))
+          failHandshake(new Error(`无法建立 OpenClaw Node WebSocket 连接到 ${redactUrl(cfg.wsUrl)}`))
         }
       })
 
       ws.addEventListener('close', (event) => {
-        const reason = event.reason ? `：${event.reason}` : ''
+        const reason = event.reason ? `：${redactSensitiveText(event.reason)}` : ''
         const msg = `OpenClaw Node 连接已关闭（code ${event.code}${reason}）`
         if (!handshakeSettled) {
           const pairing = looksLikePairingRequired(msg)

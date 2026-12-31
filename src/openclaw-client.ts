@@ -18,6 +18,7 @@ import {
   signDeviceAuthPayload,
   type DeviceIdentity
 } from './setup-code'
+import { assertTlsFingerprint, redactSensitiveText, redactUrl } from './security'
 
 export interface OpenClawClientOptions {
   serverUrl: string
@@ -26,6 +27,7 @@ export interface OpenClawClientOptions {
   deviceToken?: string | null
   deviceScopes?: readonly string[] | null
   deviceIdentity?: DeviceIdentity | null
+  tlsFingerprint?: string
   protocol: OpenClawProtocol
   preferredProtocol?: 'gateway-ws' | 'openai-http' | null
   sessionKey: string
@@ -93,7 +95,7 @@ export class OpenClawError extends Error {
     code: 'config' | 'auth' | 'network' | 'timeout' | 'protocol' | 'server',
     message: string
   ) {
-    super(message)
+    super(redactSensitiveText(message))
     this.name = 'OpenClawError'
     this.code = code
   }
@@ -111,7 +113,13 @@ export function normalizeBaseUrl(rawUrl: string): URL {
   try {
     url = new URL(withScheme)
   } catch {
-    throw new OpenClawError('config', `服务地址格式无效：${trimmed}`)
+    throw new OpenClawError('config', `服务地址格式无效：${redactUrl(trimmed)}`)
+  }
+  if (url.username || url.password) {
+    throw new OpenClawError('config', '服务地址不能包含用户名或密码，请将凭据单独保存在配置中')
+  }
+  if (url.search || url.hash) {
+    throw new OpenClawError('config', '服务地址不能包含查询参数或片段，请将凭据单独保存在配置中')
   }
   if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) {
     throw new OpenClawError('config', `不支持的协议：${url.protocol}（仅支持 http/https/ws/wss）`)
@@ -179,9 +187,49 @@ export function stripDataUrlPrefix(content: string): string {
   return match ? trimmed.slice(match[0].length) : trimmed
 }
 
-export function toAttachmentMeta(attachments: readonly ChatAttachmentInput[] | undefined): ChatAttachmentMeta[] {
+export const MAX_ATTACHMENT_COUNT = 8
+export const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024
+export const MAX_ATTACHMENT_BASE64_BYTES = 8 * 1024 * 1024
+const MAX_ATTACHMENT_NAME_LENGTH = 256
+const MAX_ATTACHMENT_MIME_LENGTH = 128
+
+export function validateChatAttachments(attachments: readonly ChatAttachmentInput[] | undefined): ChatAttachmentInput[] {
   if (!attachments || attachments.length === 0) return []
-  return attachments.map((item) => ({
+  if (attachments.length > MAX_ATTACHMENT_COUNT) {
+    throw new OpenClawError('config', `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`)
+  }
+  let encodedBytes = 0
+  return attachments.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw new OpenClawError('config', '附件格式无效')
+    }
+    if (typeof item.contentBase64 !== 'string' || item.contentBase64.length > MAX_ATTACHMENT_BASE64_BYTES) {
+      throw new OpenClawError('config', `附件编码内容不能超过 ${MAX_ATTACHMENT_BASE64_BYTES} 字节`)
+    }
+    encodedBytes += item.contentBase64.length
+    if (encodedBytes > MAX_ATTACHMENT_BASE64_BYTES) {
+      throw new OpenClawError('config', `附件编码总大小不能超过 ${MAX_ATTACHMENT_BASE64_BYTES} 字节`)
+    }
+    if (
+      typeof item.sizeBytes !== 'number' ||
+      !Number.isFinite(item.sizeBytes) ||
+      item.sizeBytes < 0 ||
+      item.sizeBytes > MAX_ATTACHMENT_BYTES
+    ) {
+      throw new OpenClawError('config', `单个附件大小不能超过 ${MAX_ATTACHMENT_BYTES} 字节`)
+    }
+    if (typeof item.fileName !== 'string' || item.fileName.length > MAX_ATTACHMENT_NAME_LENGTH) {
+      throw new OpenClawError('config', '附件文件名过长或格式无效')
+    }
+    if (typeof item.mimeType !== 'string' || item.mimeType.length > MAX_ATTACHMENT_MIME_LENGTH) {
+      throw new OpenClawError('config', '附件 MIME 类型过长或格式无效')
+    }
+    return item
+  })
+}
+
+export function toAttachmentMeta(attachments: readonly ChatAttachmentInput[] | undefined): ChatAttachmentMeta[] {
+  return validateChatAttachments(attachments).map((item) => ({
     fileName: item.fileName || 'attachment',
     mimeType: item.mimeType || 'application/octet-stream',
     sizeBytes: item.sizeBytes,
@@ -190,8 +238,9 @@ export function toAttachmentMeta(attachments: readonly ChatAttachmentInput[] | u
 }
 
 export function formatRpcAttachments(attachments: readonly ChatAttachmentInput[] | undefined) {
-  if (!attachments || attachments.length === 0) return undefined
-  return attachments.map((item) => ({
+  const clean = validateChatAttachments(attachments)
+  if (clean.length === 0) return undefined
+  return clean.map((item) => ({
     type: item.mimeType.startsWith('image/') ? 'image' : 'file',
     mimeType: item.mimeType || 'application/octet-stream',
     fileName: item.fileName || (item.mimeType.startsWith('image/') ? 'image.png' : 'file'),
@@ -244,6 +293,7 @@ function looksLikeAuthFailure(message: string): boolean {
 }
 
 function formatHandshakeError(raw: string): string {
+  raw = redactSensitiveText(raw)
   if (/not.?paired|pairing.?required/i.test(raw)) {
     return `需要设备配对确认（${raw}）：请在云端 OpenClaw 的「设置 → 设备」同意「Clawca (Orca)」后重试`
   }
@@ -283,8 +333,7 @@ function isExplicitHttpChatUrl(rawUrl: string): boolean {
 }
 
 function formatErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
+  return redactSensitiveText(err)
 }
 
 export function buildGatewayConfig(options: OpenClawClientOptions): GatewayConnectionConfig {
@@ -296,6 +345,7 @@ export function buildGatewayConfig(options: OpenClawClientOptions): GatewayConne
     deviceToken: options.deviceToken,
     deviceScopes: options.deviceScopes,
     deviceIdentity: options.deviceIdentity,
+    tlsFingerprint: options.tlsFingerprint,
     timeoutMs: options.timeoutMs
   }
 }
@@ -319,6 +369,7 @@ async function runEphemeralGatewaySession<T>(
   }
 
   if (options.signal?.aborted) throw new OpenClawError('timeout', '请求已取消')
+  await assertTlsFingerprint(options.serverUrl, options.tlsFingerprint, options.timeoutMs)
   const wsUrl = deriveWsUrl(options.serverUrl)
   const connectId = randomId('connect')
 

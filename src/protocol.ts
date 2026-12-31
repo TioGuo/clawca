@@ -137,6 +137,15 @@ export type ConnectionState = {
   checkedAt: number | null
 }
 
+export type ClawcaDiagnostic = {
+  id: string
+  code: string
+  message: string
+  severity: 'warning' | 'error'
+  retryable?: boolean
+  at: number
+}
+
 export type ChatAttachmentInput = {
   fileName: string
   mimeType: string
@@ -294,6 +303,7 @@ export type ClawcaSnapshot = {
   sending?: ActiveSendState | null
   templates?: CommandTemplate[]
   batchRuns?: BatchTaskRun[]
+  diagnostics?: ClawcaDiagnostic[]
 }
 
 declare module 'orca' {

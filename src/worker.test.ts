@@ -1,14 +1,20 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { HostResult } from 'orca/host'
 import { resolveOrcaCommand, type OrcaCliAdapter, type OrcaCliAgentInfo } from './orca-cli'
-import { sendOpenClawChat } from './openclaw-client'
+import {
+  normalizeBaseUrl,
+  sendOpenClawChat,
+  validateChatAttachments
+} from './openclaw-client'
 import { ORCA_NODE_COMMANDS } from './node-session'
 import { CLAWCA_VERSION } from './protocol'
 import { executeGodCommand } from './team-runtime'
 import crypto from 'node:crypto'
 import { plugin } from 'orca'
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
-import { buildDeviceAuthPayload } from './setup-code'
+import { buildDeviceAuthPayload, decodeSetupCode } from './setup-code'
+import { assertTlsFingerprint, matchesTlsFingerprint, redactSensitiveText } from './security'
+import { MAX_GOD_COMMANDS, parseGodCommands } from './god-protocol'
 import { createWorkerActivator, deactivate } from './worker'
 
 type Listener = (event: Record<string, unknown>) => void
@@ -2745,6 +2751,113 @@ test('multi-workspace batch tasks list workspaces, dispatch in parallel, and res
         prompt: 'blocked while stopped'
       })
     )
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('security boundaries pin TLS fingerprints, redact URLs, and bound God commands', async () => {
+  const fingerprint = 'aa'.repeat(32)
+  assert.equal(matchesTlsFingerprint(fingerprint, 'AA:'.concat('AA:'.repeat(31))), true)
+  await assert.rejects(
+    assertTlsFingerprint('ws://openclaw.test', fingerprint),
+    /必须使用 wss/,
+    'a pinned connection must fail closed when it is not TLS'
+  )
+
+  assert.throws(() => normalizeBaseUrl('https://user:password@example.test'), /不能包含用户名或密码/)
+  assert.throws(() => normalizeBaseUrl('https://example.test/?token=secret'), /不能包含查询参数或片段/)
+  assert.equal(
+    redactSensitiveText('连接失败 https://user:secret@example.test/api?token=abc#frag'),
+    '连接失败 https://example.test/api'
+  )
+
+  const commands = Array.from({ length: MAX_GOD_COMMANDS + 1 }, () => ({ action: 'list_projects' }))
+  assert.throws(
+    () => parseGodCommands(`\`\`\`clawca\n${JSON.stringify(commands)}\n\`\`\``),
+    /最多执行/
+  )
+  assert.throws(
+    () => parseGodCommands(`\`\`\`clawca\n${'x'.repeat(128 * 1024 + 1)}\n\`\`\``),
+    /总大小不能超过/
+  )
+
+  assert.throws(
+    () => validateChatAttachments(Array.from({ length: 9 }, () => ({
+      fileName: 'a.txt',
+      mimeType: 'text/plain',
+      contentBase64: 'YQ==',
+      sizeBytes: 1,
+      origin: 'file' as const
+    }))),
+    /附件数量不能超过/
+  )
+  assert.throws(
+    () => validateChatAttachments([{
+      fileName: 'a.txt',
+      mimeType: 'text/plain',
+      contentBase64: 'x'.repeat(8 * 1024 * 1024 + 1),
+      sizeBytes: 1,
+      origin: 'file'
+    }]),
+    /附件编码内容不能超过/
+  )
+
+  const decoded = decodeSetupCode(JSON.stringify({
+    url: 'wss://openclaw.test',
+    bootstrapToken: 'boot',
+    tlsFingerprint: 'AA:'.concat('AA:'.repeat(31))
+  }))
+  assert.equal(decoded.tlsFingerprint, fingerprint)
+  assert.throws(
+    () => decodeSetupCode(JSON.stringify({
+      url: 'wss://openclaw.test/?token=secret',
+      bootstrapToken: 'boot'
+    })),
+    /缺少有效的 OpenClaw Gateway 地址/
+  )
+})
+
+test('worker rejects oversized attachments before dispatching a request', async () => {
+  const worker = await mountWorker(
+    { default: createWorkerActivator(), deactivate },
+    { host: mockHost({ settings: { serverUrl: 'https://attachments.test', protocol: 'openai-http' } }) }
+  )
+  try {
+    await assert.rejects(
+      worker.request('clawca.sendMessage', {
+        text: 'blocked attachment batch',
+        attachments: Array.from({ length: 9 }, () => ({
+          fileName: 'a.txt',
+          mimeType: 'text/plain',
+          contentBase64: 'YQ==',
+          sizeBytes: 1,
+          origin: 'file' as const
+        }))
+      }),
+      /附件数量不能超过/
+    )
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('background failures are exposed as structured diagnostics', async () => {
+  const fetchImpl: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: 'https://user:secret@example.test/?token=abc' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  const worker = await mountWorker(
+    { default: createWorkerActivator({ fetchImpl }), deactivate },
+    { host: mockHost({ settings: { serverUrl: 'https://diagnostics.test', protocol: 'openai-http' } }) }
+  )
+  try {
+    const result = await worker.request('clawca.listModels', { refresh: true })
+    const diagnostic = result.snapshot.diagnostics?.at(-1)
+    assert.equal(diagnostic?.code, 'models.refresh_failed')
+    assert.equal(diagnostic?.message.includes('secret'), false)
+    assert.equal(diagnostic?.message.includes('token=abc'), false)
   } finally {
     await worker.deactivate()
   }

@@ -29,10 +29,12 @@ import {
   listOpenClawSessions,
   loadOpenClawHistory,
   OpenClawError,
+  normalizeBaseUrl,
   patchOpenClawSession,
   pingOpenClaw,
   sendOpenClawChat,
-  toAttachmentMeta
+  toAttachmentMeta,
+  validateChatAttachments
 } from './openclaw-client'
 import type {
   ActiveProtocol,
@@ -41,6 +43,7 @@ import type {
   ChatMessage,
   ChatTerminalMeta,
   ChatWorkspaceMeta,
+  ClawcaDiagnostic,
   ClawcaConfigPatch,
   ClawcaConfigView,
   ClawcaSnapshot,
@@ -97,6 +100,7 @@ import {
   sendFollowUpToManagedAgent,
   unadoptManagedAgent
 } from './team-runtime'
+import { redactSensitiveText, normalizeTlsFingerprint } from './security'
 
 const MESSAGES_KEY = 'chat.messages'
 const HISTORY_META_KEY = 'chat.historyMeta'
@@ -106,6 +110,7 @@ const TOKEN_SECRET_KEY = 'openclaw.token'
 const DEVICE_TOKEN_SECRET_KEY = 'openclaw.deviceToken'
 const DEVICE_SCOPES_STORAGE_KEY = 'device.scopes'
 const DEVICE_IDENTITY_SECRET_KEY = 'openclaw.deviceIdentity'
+const TLS_FINGERPRINT_STORAGE_KEY = 'openclaw.tlsFingerprint'
 const NODE_DEVICE_IDENTITY_SECRET_KEY = 'openclaw.nodeDeviceIdentity'
 const NODE_DEVICE_TOKEN_SECRET_KEY = 'openclaw.nodeDeviceToken'
 const NODE_INVOKES_KEY = 'node.recentInvokes'
@@ -189,6 +194,8 @@ async function saveCommandTemplates(
 }
 const MAX_TERMINAL_CHARS = 6000
 const MAX_AUTO_GOD_CHAIN = 6
+const MAX_AUTO_GOD_COMMANDS = 24
+const MAX_AUTO_GOD_BUDGET_MS = 120_000
 
 const DEFAULT_HISTORY_META: HistoryMeta = {
   hasMore: false,
@@ -490,6 +497,12 @@ async function readDeviceScopes(orca: OrcaWorkerApi, serverUrl: string): Promise
   return scopes.length > 0 ? scopes : null
 }
 
+async function readTlsFingerprint(orca: OrcaWorkerApi, serverUrl: string): Promise<string | null> {
+  if (!serverUrl.trim()) return null
+  const raw = await orca.storage.get(authKey(TLS_FINGERPRINT_STORAGE_KEY, serverUrl))
+  return typeof raw === 'string' ? normalizeTlsFingerprint(raw) : null
+}
+
 async function persistIssuedDeviceAuth(
   orca: OrcaWorkerApi,
   serverUrl: string,
@@ -509,14 +522,16 @@ async function readConfig(orca: OrcaWorkerApi): Promise<{
   token: string | null
   deviceToken: string | null
   deviceScopes: string[] | null
+  tlsFingerprint: string | null
   deviceIdentity: DeviceIdentity | null
 }> {
   const all = await orca.settings.get()
   const serverUrl = asString(all.serverUrl, '').trim()
-  const [token, deviceToken, deviceScopes, deviceIdentity] = await Promise.all([
+  const [token, deviceToken, deviceScopes, tlsFingerprint, deviceIdentity] = await Promise.all([
     orca.secrets.get(authKey(TOKEN_SECRET_KEY, serverUrl)),
     orca.secrets.get(authKey(DEVICE_TOKEN_SECRET_KEY, serverUrl)),
     readDeviceScopes(orca, serverUrl),
+    readTlsFingerprint(orca, serverUrl),
     readDeviceIdentity(orca)
   ])
   const protocol = asProtocol(all.protocol)
@@ -538,6 +553,7 @@ async function readConfig(orca: OrcaWorkerApi): Promise<{
     token,
     deviceToken,
     deviceScopes,
+    tlsFingerprint,
     deviceIdentity
   }
 }
@@ -614,15 +630,15 @@ async function readConnection(
   liveConnected = false
 ): Promise<ConnectionState> {
   if (!serverUrl.trim()) return defaultConnection('')
-  const stored = await orca.storage.get(CONNECTION_KEY)
+  const stored = await orca.storage.get(authKey(CONNECTION_KEY, serverUrl))
   if (isConnectionState(stored)) {
     return { ...stored, liveConnected }
   }
   return { ...defaultConnection(serverUrl), liveConnected }
 }
 
-async function saveConnection(orca: OrcaWorkerApi, state: ConnectionState): Promise<void> {
-  await orca.storage.set(CONNECTION_KEY, state)
+async function saveConnection(orca: OrcaWorkerApi, serverUrl: string, state: ConnectionState): Promise<void> {
+  await orca.storage.set(authKey(CONNECTION_KEY, serverUrl), state)
   await syncStatusBar(orca, state)
 }
 
@@ -858,6 +874,26 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     let nodeDetail = '未启用 OpenClaw Node 远程直控（开启后可从手机/其他会话免弹窗直控本机 Orca）'
     let nodeEventsSentCount = 0
     let nodeLastEventSentAt: number | null = null
+    const diagnostics: ClawcaDiagnostic[] = []
+    const autoGodBudgets = new Map<string, { deadline: number; commands: number }>()
+    const recordDiagnostic = (
+      code: string,
+      message: unknown,
+      severity: ClawcaDiagnostic['severity'] = 'warning',
+      retryable = true
+    ): void => {
+      const entry: ClawcaDiagnostic = {
+        id: makeMessageId('diag'),
+        code,
+        message: redactSensitiveText(message),
+        severity,
+        retryable,
+        at: Date.now()
+      }
+      diagnostics.push(entry)
+      if (diagnostics.length > 20) diagnostics.splice(0, diagnostics.length - 20)
+      void orca.log(`[${code}] ${entry.message}`)
+    }
     const teamEnabled = async (epoch: number) =>
       (await orca.settings.get()).godMode !== 'off' && epoch === teamEpoch
 
@@ -999,7 +1035,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         broadcastSnapshot(orca, await buildSnapshot())
         return { ok: true, payload: result }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = redactSensitiveText(err)
         await recordLog('error', `${summary}：${msg}`)
         broadcastSnapshot(orca, await buildSnapshot())
         return { ok: false, error: { code: 'ACTION_FAILED', message: msg } }
@@ -1049,7 +1085,10 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     let nodeSyncGeneration = 0
     const syncNodeConnection = async (): Promise<void> => {
       const generation = ++nodeSyncGeneration
-      const [settings, { view, token }] = await Promise.all([orca.settings.get(), readConfig(orca)])
+      const [settings, { view, token, tlsFingerprint }] = await Promise.all([
+        orca.settings.get(),
+        readConfig(orca)
+      ])
       const nodeDeviceToken = await orca.secrets.get(authKey(NODE_DEVICE_TOKEN_SECRET_KEY, view.serverUrl))
       if (generation !== nodeSyncGeneration || asString(settings.serverUrl, '').trim() !== view.serverUrl) return
       const enabled = Boolean(settings.nodeEnabled)
@@ -1080,9 +1119,11 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           token,
           deviceToken: nodeDeviceToken,
           deviceIdentity,
+          tlsFingerprint: tlsFingerprint ?? undefined,
           timeoutMs: Math.min(view.timeoutSeconds * 1000, 30_000)
         })
-      } catch {
+      } catch (err) {
+        recordDiagnostic('node.connection_failed', err)
         // Error/pairing detail is surfaced through onStatus into snapshot.node.
       }
     }
@@ -1104,7 +1145,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
                 liveConnected: true,
                 checkedAt: Date.now()
               }
-              await saveConnection(orca, next)
+              await saveConnection(orca, view.serverUrl, next)
               broadcastSnapshot(orca, await buildSnapshot())
             } else if (state === 'disconnected' && prev.activeProtocol === 'gateway-ws') {
               const next: ConnectionState = {
@@ -1112,7 +1153,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
                 liveConnected: false,
                 ...(detail ? { detail } : {})
               }
-              await saveConnection(orca, next)
+              await saveConnection(orca, view.serverUrl, next)
               broadcastSnapshot(orca, await buildSnapshot())
             }
           })
@@ -1174,12 +1215,22 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             })
             if (state === 'final' && finalText && runId && payload.sessionKey === eventSession &&
                 (!messageObj?.role || messageObj.role === 'assistant')) {
-              void handleAssistantGodCommands(finalText, eventSession, 0).catch(() => {})
+              void handleAssistantGodCommands(finalText, eventSession, 0).catch((err) => {
+                recordDiagnostic('god.event_execution_failed', err, 'error')
+                void buildSnapshot()
+                  .then((snapshot) => broadcastSnapshot(orca, snapshot))
+                  .catch((snapshotErr) => recordDiagnostic('diagnostic.snapshot_failed', snapshotErr))
+              })
             }
             if (!historyRefreshPending) {
               historyRefreshPending = true
               void syncCloudSessionsAndHistory()
-                .catch(() => {})
+                .catch((err) => {
+                  recordDiagnostic('history.event_refresh_failed', err)
+                  void buildSnapshot()
+                    .then((snapshot) => broadcastSnapshot(orca, snapshot))
+                    .catch((snapshotErr) => recordDiagnostic('diagnostic.snapshot_failed', snapshotErr))
+                })
                 .finally(() => {
                   historyRefreshPending = false
                 })
@@ -1233,7 +1284,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         sessionOptions,
         sending,
         templates,
-        batchRuns
+        batchRuns,
+        diagnostics: diagnostics.slice()
       }
     }
 
@@ -1242,7 +1294,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
     }
 
     const buildClientOptions = async (signal?: AbortSignal, overrideTimeoutMs?: number) => {
-      const { view, token, deviceToken, deviceScopes } = await readConfig(orca)
+      const { view, token, deviceToken, deviceScopes, tlsFingerprint } = await readConfig(orca)
       activeSessionKey = view.sessionKey
       const [deviceIdentity, prevConnection, sessions] = await Promise.all([
         getOrCreateDeviceIdentity(orca),
@@ -1260,6 +1312,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           deviceToken,
           deviceScopes,
           deviceIdentity,
+          tlsFingerprint: tlsFingerprint ?? undefined,
           protocol: view.protocol,
           preferredProtocol: prevConnection.activeProtocol,
           sessionKey: view.sessionKey,
@@ -1280,7 +1333,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       if (!view.hasDeviceToken && !view.hasToken) return
       try {
         await gateway.ensureConnected(buildGatewayConfig(options))
-      } catch {
+      } catch (err) {
+        recordDiagnostic('gateway.warmup_failed', err)
+        broadcastSnapshot(orca, await buildSnapshot())
         // Background warm-up is best-effort; explicit user actions surface errors.
       }
     }
@@ -1306,7 +1361,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         const listed = await listOpenClawSessions(options, 30)
         await persistIssuedDeviceAuth(orca, view.serverUrl, listed.issuedDeviceToken, listed.issuedScopes)
         await saveSessions(orca, view, listed.sessions)
-      } catch {
+      } catch (err) {
+        recordDiagnostic('history.sessions_list_failed', err)
         // Some gateway setups restrict sessions.list; still attempt chat.history.
       }
 
@@ -1321,7 +1377,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           totalMessages: history.totalMessages
         })
         if (prevConnection.status !== 'connected') {
-          await saveConnection(orca, {
+          await saveConnection(orca, view.serverUrl, {
             status: 'connected',
             activeProtocol: 'gateway-ws',
             liveConnected: gateway.isConnected(),
@@ -1330,7 +1386,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             checkedAt: Date.now()
           })
         }
-      } catch {
+      } catch (err) {
+        recordDiagnostic('history.sync_failed', err)
         // Keep existing cached messages if history RPC is unavailable on this server.
       }
 
@@ -1344,7 +1401,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       if (!view.serverUrl) {
         gateway.disconnect(true)
         const next = defaultConnection('')
-        await saveConnection(orca, next)
+        await saveConnection(orca, view.serverUrl, next)
         broadcastSnapshot(orca, await buildSnapshot())
         return next
       }
@@ -1360,7 +1417,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           detail: result.detail,
           checkedAt: Date.now()
         }
-        await saveConnection(orca, next)
+        await saveConnection(orca, view.serverUrl, next)
         if (result.protocol === 'gateway-ws') {
           await syncCloudSessionsAndHistory(signal)
         } else {
@@ -1368,7 +1425,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
         return next
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = redactSensitiveText(err)
         const next: ConnectionState = {
           status: 'error',
           activeProtocol: prevConnection.activeProtocol,
@@ -1377,7 +1434,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           detail: message,
           checkedAt: Date.now()
         }
-        await saveConnection(orca, next)
+        await saveConnection(orca, view.serverUrl, next)
         broadcastSnapshot(orca, await buildSnapshot())
         return next
       }
@@ -1393,11 +1450,13 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       gateway.disconnect(true)
       const previous = await readConfig(orca)
       if (typeof patch.serverUrl === 'string') {
-        if (previous.view.serverUrl !== patch.serverUrl.trim()) {
+        const nextServerUrl = patch.serverUrl.trim()
+        if (nextServerUrl) normalizeBaseUrl(nextServerUrl)
+        if (previous.view.serverUrl !== nextServerUrl) {
           teamEpoch++
           nodeClient.disconnect(true)
         }
-        await orca.settings.set('serverUrl', patch.serverUrl.trim())
+        await orca.settings.set('serverUrl', nextServerUrl)
       }
       if (patch.protocol) {
         await orca.settings.set('protocol', asProtocol(patch.protocol))
@@ -1418,7 +1477,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
 
       const { view } = await readConfig(orca)
-      await saveConnection(orca, defaultConnection(view.serverUrl))
+      await saveConnection(orca, view.serverUrl, defaultConnection(view.serverUrl))
       await syncNodeConnection()
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
@@ -1431,7 +1490,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       try {
         decoded = decodeSetupCode(setupCode)
       } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err)
+        const detail = redactSensitiveText(err)
         const { view } = await readConfig(orca)
         const failed: ConnectionState = {
           status: 'error',
@@ -1441,7 +1500,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           detail,
           checkedAt: Date.now()
         }
-        await saveConnection(orca, failed)
+        await saveConnection(orca, view.serverUrl, failed)
         const snapshot: ClawcaSnapshot = {
           config: view,
           connection: failed,
@@ -1450,7 +1509,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           workspace: await readCurrentWorkspace(orca),
           history: await readHistoryMeta(orca, view),
           team: await readTeamState(orca),
-          node: await readNodeState()
+          node: await readNodeState(),
+          diagnostics: diagnostics.slice()
         }
         broadcastSnapshot(orca, snapshot)
         return snapshot
@@ -1471,6 +1531,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             sessionKey: currentView.sessionKey,
             model: currentView.model,
             timeoutMs: Math.min(currentView.timeoutSeconds * 1000, 30_000),
+            tlsFingerprint: decoded.tlsFingerprint,
             signal,
             fetchImpl: deps.fetchImpl,
             WebSocketImpl: deps.WebSocketImpl
@@ -1481,6 +1542,14 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           await orca.secrets.delete(authKey(DEVICE_TOKEN_SECRET_KEY, candidateUrl))
           await orca.storage.delete(authKey(DEVICE_SCOPES_STORAGE_KEY, candidateUrl))
           await orca.secrets.delete(authKey(TOKEN_SECRET_KEY, candidateUrl))
+          if (decoded.tlsFingerprint) {
+            await orca.storage.set(
+              authKey(TLS_FINGERPRINT_STORAGE_KEY, candidateUrl),
+              decoded.tlsFingerprint
+            )
+          } else {
+            await orca.storage.delete(authKey(TLS_FINGERPRINT_STORAGE_KEY, candidateUrl))
+          }
           await persistIssuedDeviceAuth(orca, candidateUrl, result.issuedDeviceToken, result.issuedScopes)
           await orca.settings.set('serverUrl', candidateUrl)
           await orca.settings.set('protocol', 'gateway-ws')
@@ -1495,7 +1564,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               : result.detail,
             checkedAt: Date.now()
           }
-          await saveConnection(orca, next)
+          await saveConnection(orca, candidateUrl, next)
           return await syncCloudSessionsAndHistory(signal)
         } catch (err) {
           lastError = err
@@ -1505,7 +1574,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
       }
 
-      const detail = lastError instanceof Error ? lastError.message : String(lastError ?? '配对失败')
+      const detail = redactSensitiveText(lastError ?? '配对失败')
       const failed: ConnectionState = {
         status: 'error',
         activeProtocol: null,
@@ -1514,7 +1583,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         detail,
         checkedAt: Date.now()
       }
-      await saveConnection(orca, failed)
+      await saveConnection(orca, currentView.serverUrl, failed)
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -1529,7 +1598,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         orca.storage.delete(authKey(DEVICE_SCOPES_STORAGE_KEY, view.serverUrl)),
         orca.storage.delete(scopedKey(SESSIONS_KEY, view))
       ])
-      await saveConnection(orca, defaultConnection(view.serverUrl))
+      await saveConnection(orca, view.serverUrl, defaultConnection(view.serverUrl))
       const snapshot = await buildSnapshot()
       broadcastSnapshot(orca, snapshot)
       return snapshot
@@ -1877,12 +1946,24 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       commands: readonly GodCommand[],
       targetSessionKey: string,
       autoDepth: number,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      budget?: { deadline: number; commands: number }
     ): Promise<void> => {
       const epoch = teamEpoch
       const results: Array<{ summary: string; result: Record<string, unknown> }> = []
       for (const cmd of commands) {
         if (!(await teamEnabled(epoch)) || signal?.aborted) return
+        if (budget && (Date.now() >= budget.deadline || budget.commands >= MAX_AUTO_GOD_COMMANDS)) {
+          recordDiagnostic(
+            'god.auto_budget_exhausted',
+            `自动 God 执行预算已耗尽（最多 ${MAX_AUTO_GOD_COMMANDS} 条指令或 ${MAX_AUTO_GOD_BUDGET_MS / 1000}s）`,
+            'error',
+            false
+          )
+          broadcastSnapshot(orca, await buildSnapshot())
+          return
+        }
+        if (budget) budget.commands += 1
         const summary = describeGodCommand(cmd)
         try {
           const res = await executeGodCommand(orca, cmd, targetSessionKey, orcaCli)
@@ -1893,7 +1974,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             result: {
               ok: false,
               action: cmd.action,
-              error: err instanceof Error ? err.message : String(err)
+              error: redactSensitiveText(err)
             }
           })
         }
@@ -1924,9 +2005,26 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       }
 
       if (autoDepth >= MAX_AUTO_GOD_CHAIN) {
+        recordDiagnostic('god.auto_chain_limit', `自动 God 链路不能超过 ${MAX_AUTO_GOD_CHAIN} 层`, 'error', false)
+        broadcastSnapshot(orca, await buildSnapshot())
         return
       }
-      await executeCommandsAndReport(commands, targetSessionKey, autoDepth, signal)
+      const budget =
+        autoGodBudgets.get(targetSessionKey) ??
+        (autoDepth === 0
+          ? { deadline: Date.now() + MAX_AUTO_GOD_BUDGET_MS, commands: 0 }
+          : undefined)
+      if (!budget) {
+        recordDiagnostic('god.auto_budget_missing', '自动 God 执行预算不存在，已停止本轮操作', 'error', false)
+        broadcastSnapshot(orca, await buildSnapshot())
+        return
+      }
+      autoGodBudgets.set(targetSessionKey, budget)
+      try {
+        await executeCommandsAndReport(commands, targetSessionKey, autoDepth, signal, budget)
+      } finally {
+        if (autoDepth === 0) autoGodBudgets.delete(targetSessionKey)
+      }
     }
 
     orca.panels.handle('clawca.setGodMode', async ({ mode }: { mode: GodMode }) => {
@@ -2079,7 +2177,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           decoded = decodeSetupCode(setupCode)
         } catch (err) {
           nodeStatus = 'error'
-          nodeDetail = err instanceof Error ? err.message : String(err)
+          nodeDetail = redactSensitiveText(err)
           const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return snapshot
@@ -2148,7 +2246,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
         }
 
         nodeStatus = 'error'
-        nodeDetail = lastError instanceof Error ? lastError.message : String(lastError ?? 'Node 配对失败')
+        nodeDetail = redactSensitiveText(lastError ?? 'Node 配对失败')
         const snapshot = await buildSnapshot()
         broadcastSnapshot(orca, snapshot)
         return snapshot
@@ -2271,9 +2369,12 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           const snapshot = await buildSnapshot()
           broadcastSnapshot(orca, snapshot)
           return { models: result.models, snapshot }
-        } catch {
+        } catch (err) {
+          recordDiagnostic('models.refresh_failed', err)
+          const snapshot = await buildSnapshot()
+          broadcastSnapshot(orca, snapshot)
           const fallback = cachedModelsByServer.get(view.serverUrl) ?? []
-          return { models: fallback, snapshot: await buildSnapshot() }
+          return { models: fallback, snapshot }
         }
       }
     )
@@ -2312,7 +2413,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               patched.issuedScopes
             )
           } catch (err) {
-            warning = err instanceof Error ? err.message : String(err)
+            warning = redactSensitiveText(err)
           }
         }
         const snapshot = await buildSnapshot()
@@ -2366,7 +2467,9 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       try {
         await abortOpenClawChat(options, view.sessionKey)
         return { ok: true }
-      } catch {
+      } catch (err) {
+        recordDiagnostic('chat.abort_failed', err)
+        broadcastSnapshot(orca, await buildSnapshot())
         return { ok: abortedLocal }
       }
     })
@@ -2415,7 +2518,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
       ) => {
         const epoch = teamEpoch
         const cleanText = text.trim()
-        const attachmentList = Array.isArray(attachments) ? attachments : []
+        const attachmentList = validateChatAttachments(Array.isArray(attachments) ? attachments : [])
         const sendAbort = new AbortController()
         const linkExternalAbort = () => sendAbort.abort()
         if (!runAsync) {
@@ -2539,7 +2642,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
                   : `OpenAI HTTP 在线（${result.latencyMs}ms）`,
               checkedAt: Date.now()
             }
-            await saveConnection(orca, nextConnection)
+            await saveConnection(orca, view.serverUrl, nextConnection)
             if (activeSend === sendEntry) activeSend = null
             if (activeSendAbortForDeactivate === sendAbort) activeSendAbortForDeactivate = null
             broadcastSnapshot(orca, await buildSnapshot())
@@ -2548,7 +2651,8 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
                 await handleAssistantGodCommands(result.text, view.sessionKey, 0, sendAbort.signal)
               } catch (err) {
                 // The user turn succeeded. Never offer to repeat it on a reporting failure.
-                const detail = err instanceof Error ? err.message : String(err)
+                const detail = redactSensitiveText(err)
+                recordDiagnostic('god.report_failed', detail, 'error')
                 const latest = await readMessages(orca, view)
                 await saveMessages(orca, view, [
                   ...latest,
@@ -2566,7 +2670,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
             broadcastSnapshot(orca, snapshot)
             return snapshot
           } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err)
+            const detail = redactSensitiveText(err)
             const isConfig = err instanceof OpenClawError && err.code === 'config'
             const errorMessage: ChatMessage = {
               id: replyId,
@@ -2588,7 +2692,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
               detail,
               checkedAt: Date.now()
             }
-            await saveConnection(orca, nextConnection)
+            await saveConnection(orca, view.serverUrl, nextConnection)
             if (activeSend === sendEntry) activeSend = null
             if (activeSendAbortForDeactivate === sendAbort) activeSendAbortForDeactivate = null
             const snapshot = await buildSnapshot()

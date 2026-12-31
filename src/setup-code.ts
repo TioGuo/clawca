@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { normalizeTlsFingerprint } from './security'
 
 export interface DecodedSetupCode {
   url: string
@@ -42,6 +43,7 @@ function normalizeGatewayWsUrl(raw: string): string | null {
   try {
     const parsed = new URL(trimmed)
     if (parsed.username || parsed.password) return null
+    if (parsed.search || parsed.hash) return null
     if (parsed.protocol === 'http:') parsed.protocol = 'ws:'
     if (parsed.protocol === 'https:') parsed.protocol = 'wss:'
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return null
@@ -120,10 +122,13 @@ export function decodeSetupCode(
     }
   }
 
-  const tlsFingerprint =
-    typeof record.tlsFingerprint === 'string' && record.tlsFingerprint.trim()
-      ? record.tlsFingerprint.trim()
-      : undefined
+  let tlsFingerprint: string | undefined
+  if (typeof record.tlsFingerprint === 'string' && record.tlsFingerprint.trim()) {
+    tlsFingerprint = normalizeTlsFingerprint(record.tlsFingerprint)
+    if (!tlsFingerprint) {
+      throw new Error('设置码中的 TLS 指纹格式无效')
+    }
+  }
 
   return {
     url,

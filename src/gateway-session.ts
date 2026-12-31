@@ -4,6 +4,7 @@ import {
   signDeviceAuthPayload,
   type DeviceIdentity
 } from './setup-code'
+import { assertTlsFingerprint, redactSensitiveText, redactUrl } from './security'
 
 export interface GatewayConnectionConfig {
   serverUrl: string
@@ -13,6 +14,7 @@ export interface GatewayConnectionConfig {
   deviceToken?: string | null
   deviceScopes?: readonly string[] | null
   deviceIdentity?: DeviceIdentity | null
+  tlsFingerprint?: string
   timeoutMs: number
 }
 
@@ -92,7 +94,8 @@ export function configSignature(cfg: GatewayConnectionConfig): string {
     cfg.token ?? '',
     cfg.bootstrapToken ?? '',
     cfg.deviceToken ?? '',
-    cfg.deviceIdentity?.deviceId ?? ''
+    cfg.deviceIdentity?.deviceId ?? '',
+    cfg.tlsFingerprint ?? ''
   ])
 }
 
@@ -248,7 +251,7 @@ export class PersistentGatewayClient {
           this.pending.delete(reqId)
         }
         options.signal?.removeEventListener('abort', onAbort)
-        reject(new Error(`发送 ${method} 失败：${err instanceof Error ? err.message : String(err)}`))
+        reject(new Error(`发送 ${method} 失败：${redactSensitiveText(err)}`))
       }
     })
 
@@ -315,10 +318,18 @@ export class PersistentGatewayClient {
     }, delayMs)
   }
 
-  private openAndHandshake(cfg: GatewayConnectionConfig): Promise<GatewayHelloInfo> {
+  private async openAndHandshake(cfg: GatewayConnectionConfig): Promise<GatewayHelloInfo> {
     const WsCtor = this.WebSocketImpl ?? globalThis.WebSocket
     if (typeof WsCtor !== 'function') {
-      return Promise.reject(new Error('当前运行时不支持 WebSocket'))
+      throw new Error('当前运行时不支持 WebSocket')
+    }
+
+    try {
+      await assertTlsFingerprint(cfg.wsUrl, cfg.tlsFingerprint, cfg.timeoutMs)
+    } catch (err) {
+      const detail = redactSensitiveText(err)
+      this.callbacks.onStatus?.('disconnected', detail)
+      throw new Error(detail)
     }
 
     const startedAt = Date.now()
@@ -460,7 +471,7 @@ export class PersistentGatewayClient {
           ws.send(JSON.stringify(frame))
         } catch (err) {
           failHandshake(
-            new Error(`发送 Gateway 握手失败：${err instanceof Error ? err.message : String(err)}`)
+            new Error(`发送 Gateway 握手失败：${redactSensitiveText(err)}`)
           )
         }
       }
@@ -511,7 +522,10 @@ export class PersistentGatewayClient {
                 typeof frame.error === 'string'
                   ? frame.error
                   : frame.error?.message || 'Gateway 握手被拒绝'
-              failHandshake(new Error(formatHandshakeError(errText)), looksLikeAuthFailure(errText))
+              failHandshake(
+                new Error(formatHandshakeError(redactSensitiveText(errText))),
+                looksLikeAuthFailure(errText)
+              )
             }
           }
           return
@@ -527,7 +541,7 @@ export class PersistentGatewayClient {
               typeof frame.error === 'string'
                 ? frame.error
                 : frame.error?.message || 'Gateway RPC 调用失败'
-            entry.reject(new Error(errText))
+            entry.reject(new Error(redactSensitiveText(errText)))
           }
           return
         }
@@ -548,14 +562,14 @@ export class PersistentGatewayClient {
         if (!handshakeSettled) {
           failHandshake(
             new Error(
-              `无法建立 WebSocket 连接到 ${cfg.wsUrl}（请检查地址、端口、HTTPS/WSS 反代或防火墙）`
+              `无法建立 WebSocket 连接到 ${redactUrl(cfg.wsUrl)}（请检查地址、端口、HTTPS/WSS 反代或防火墙）`
             )
           )
         }
       })
 
       ws.addEventListener('close', (event) => {
-        const reason = event.reason ? `：${event.reason}` : ''
+        const reason = event.reason ? `：${redactSensitiveText(event.reason)}` : ''
         const msg = `Gateway 长连接已关闭（code ${event.code}${reason}）`
         if (!handshakeSettled) {
           failHandshake(new Error(msg), looksLikeAuthFailure(msg))

@@ -1,5 +1,10 @@
 import type { AgentWatchState } from './protocol'
 
+export const MAX_GOD_COMMANDS = 12
+export const MAX_GOD_PAYLOAD_BYTES = 128 * 1024
+export const MAX_GOD_FIELD_LENGTH = 4_000
+const MAX_GOD_ID_LENGTH = 256
+
 export type GodCommand =
   | { action: 'list_projects' }
   | { action: 'list_agents'; workspaceId?: string }
@@ -56,15 +61,17 @@ function normalizeWatchStates(raw: unknown): AgentWatchState[] | undefined {
   return valid.length > 0 ? Array.from(new Set(valid)) : undefined
 }
 
-function asNonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+function asNonEmptyString(value: unknown, maxLength = MAX_GOD_FIELD_LENGTH): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed && trimmed.length <= maxLength ? trimmed : undefined
 }
 
 function asTargetAgentId(rec: Record<string, unknown>): string | undefined {
   return (
-    asNonEmptyString(rec.agentId) ??
-    asNonEmptyString(rec.terminalId) ??
-    asNonEmptyString(rec.orcaSessionId)
+    asNonEmptyString(rec.agentId, MAX_GOD_ID_LENGTH) ??
+    asNonEmptyString(rec.terminalId, MAX_GOD_ID_LENGTH) ??
+    asNonEmptyString(rec.orcaSessionId, MAX_GOD_ID_LENGTH)
   )
 }
 
@@ -85,13 +92,13 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
 
     case 'spawn_agent': {
       for (const key of ['projectId', 'projectName', 'project', 'workspaceId']) {
-        if (key in rec && !asNonEmptyString(rec[key])) return null
+        if (key in rec && !asNonEmptyString(rec[key], MAX_GOD_ID_LENGTH)) return null
       }
       if (rec.project && rec.projectName && rec.project !== rec.projectName) return null
       const agent = asNonEmptyString(rec.agent) ?? 'codex'
       const projectId = asNonEmptyString(rec.projectId)
       const projectName = asNonEmptyString(rec.projectName) ?? asNonEmptyString(rec.project)
-      const workspaceId = asNonEmptyString(rec.workspaceId)
+      const workspaceId = asNonEmptyString(rec.workspaceId, MAX_GOD_ID_LENGTH)
       const prompt = typeof rec.prompt === 'string' ? rec.prompt.trim() : undefined
       const name = asNonEmptyString(rec.name)
       const baseBranch = asNonEmptyString(rec.baseBranch)
@@ -169,7 +176,7 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
 
     case 'create_automation': {
       for (const key of ['projectId', 'projectName', 'project', 'workspaceId']) {
-        if (key in rec && !asNonEmptyString(rec[key])) return null
+        if (key in rec && !asNonEmptyString(rec[key], MAX_GOD_ID_LENGTH)) return null
       }
       if (rec.project && rec.projectName && rec.project !== rec.projectName) return null
       const name = asNonEmptyString(rec.name)
@@ -196,7 +203,8 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
     }
 
     case 'update_automation': {
-      const automationId = asNonEmptyString(rec.automationId) ?? asNonEmptyString(rec.id)
+      const automationId =
+        asNonEmptyString(rec.automationId, MAX_GOD_ID_LENGTH) ?? asNonEmptyString(rec.id, MAX_GOD_ID_LENGTH)
       if (!automationId) return null
       const name = asNonEmptyString(rec.name)
       const prompt = asNonEmptyString(rec.prompt)
@@ -224,7 +232,8 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
     }
 
     case 'delete_automation': {
-      const automationId = asNonEmptyString(rec.automationId) ?? asNonEmptyString(rec.id)
+      const automationId =
+        asNonEmptyString(rec.automationId, MAX_GOD_ID_LENGTH) ?? asNonEmptyString(rec.id, MAX_GOD_ID_LENGTH)
       if (!automationId) return null
       return { action: 'delete_automation', automationId }
     }
@@ -235,6 +244,9 @@ export function coerceGodCommand(raw: unknown): GodCommand | null {
 }
 
 export function parseGodCommands(text: string): GodCommand[] {
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_GOD_PAYLOAD_BYTES) {
+    throw new Error(`God 指令总大小不能超过 ${MAX_GOD_PAYLOAD_BYTES} 字节`)
+  }
   const results: GodCommand[] = []
   const fenceRe = /```clawca\s*\n([\s\S]*?)```/gi
   let match: RegExpExecArray | null
@@ -246,15 +258,29 @@ export function parseGodCommands(text: string): GodCommand[] {
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           const cmd = coerceGodCommand(item)
-          if (cmd) results.push(cmd)
+          if (cmd) {
+            results.push(cmd)
+            if (results.length > MAX_GOD_COMMANDS) {
+              throw new Error(`God 单轮最多执行 ${MAX_GOD_COMMANDS} 条指令`)
+            }
+          }
         }
       } else {
         const cmd = coerceGodCommand(parsed)
-        if (cmd) results.push(cmd)
+        if (cmd) {
+          results.push(cmd)
+          if (results.length > MAX_GOD_COMMANDS) {
+            throw new Error(`God 单轮最多执行 ${MAX_GOD_COMMANDS} 条指令`)
+          }
+        }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('God ')) throw err
       // Ignore malformed command blocks.
     }
+  }
+  if (results.length > MAX_GOD_COMMANDS) {
+    throw new Error(`God 单轮最多执行 ${MAX_GOD_COMMANDS} 条指令`)
   }
   return results
 }
