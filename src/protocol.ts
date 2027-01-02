@@ -290,6 +290,7 @@ export type OpenClawSessionSummary = {
 }
 
 export type ClawcaSnapshot = {
+  version?: string
   config: ClawcaConfigView
   connection: ConnectionState
   messages: ChatMessage[]

@@ -1328,6 +1328,42 @@
         margin: 0;
       }
 
+      .about-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+        font-size: 11px;
+        color: var(--muted-fg);
+      }
+
+      .sponsor-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .sponsor-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--muted-fg);
+        font-size: 11px;
+      }
+
+      .sponsor-qr {
+        display: block;
+        width: 100%;
+        max-width: 180px;
+        aspect-ratio: 1;
+        object-fit: contain;
+        background: #ffffff;
+        border-radius: 4px;
+      }
+
       .field {
         display: flex;
         flex-direction: column;
@@ -1654,6 +1690,7 @@
               军团<span id="teamTabBadge" class="tab-badge hidden">0</span>
             </button>
             <button id="tabSettings" class="tab-btn" role="tab" type="button">配置</button>
+            <button id="tabAbout" class="tab-btn" role="tab" type="button">关于</button>
           </div>
           <button
             id="btnPing"
@@ -2007,6 +2044,53 @@
           <div class="footer-note">Clawca by youtiaostudio · Where claws meet fins.</div>
         </div>
       </section>
+
+      <!-- About View -->
+      <section id="viewAbout" class="view">
+        <div class="settings-scroll">
+          <div class="card">
+            <div class="row-between">
+              <div>
+                <h2 class="card-title">关于 Clawca</h2>
+                <p class="card-desc">Where claws meet fins · OpenClaw × Orca</p>
+              </div>
+              <span id="aboutVersion" class="status-pill">v--</span>
+            </div>
+            <div class="about-meta">
+              <span>Clawca by youtiaostudio 🦞🐋</span>
+              <span>MIT 许可证</span>
+            </div>
+            <p class="card-desc">
+              在 Orca 中连接云端 OpenClaw，管理对话、Node、军团智能体与自动化任务。
+            </p>
+            <div class="callout">
+              自动更新由 Orca 插件市场托管：在 Orca <strong>Settings → Plugins</strong> 保持开启「自动更新插件」，新版本上架后将自动更新，也可在该页面手动检查更新。
+            </div>
+            <div class="row">
+              <a class="btn btn-primary btn-xs" href="https://www.onorca.dev/plugins/TioGuo/clawca" data-ext-url="https://www.onorca.dev/plugins/TioGuo/clawca">Orca 插件页</a>
+              <a class="btn btn-ghost btn-xs" href="https://github.com/TioGuo/clawca" data-ext-url="https://github.com/TioGuo/clawca">GitHub 仓库</a>
+              <a class="btn btn-ghost btn-xs" href="https://github.com/TioGuo/clawca/releases" data-ext-url="https://github.com/TioGuo/clawca/releases">Releases</a>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title">支持 Clawca</h2>
+            <p class="card-desc">如果项目对你有帮助，欢迎自愿赞助维护与后续开发。感谢你的支持。</p>
+            <div class="sponsor-grid">
+              <div class="sponsor-card">
+                <img class="sponsor-qr" src="../assets/sponsor/alipay-qr.jpg" alt="支付宝赞助二维码" />
+                <span>支付宝</span>
+              </div>
+              <div class="sponsor-card">
+                <img class="sponsor-qr" src="../assets/sponsor/wechat-qr.jpg" alt="微信赞助二维码" />
+                <span>微信</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="footer-note">Clawca by youtiaostudio · Where claws meet fins.</div>
+        </div>
+      </section>
     </div>
 
     <script>
@@ -2125,10 +2209,13 @@
         tabTeam: $('tabTeam'),
         teamTabBadge: $('teamTabBadge'),
         tabSettings: $('tabSettings'),
+        tabAbout: $('tabAbout'),
         btnPing: $('btnPing'),
         viewChat: $('viewChat'),
         viewTeam: $('viewTeam'),
         viewSettings: $('viewSettings'),
+        viewAbout: $('viewAbout'),
+        aboutVersion: $('aboutVersion'),
         chatApprovalBar: $('chatApprovalBar'),
         godModeBadge: $('godModeBadge'),
         modeOff: $('modeOff'),
@@ -2835,14 +2922,21 @@
         els.messages.scrollTop = els.messages.scrollHeight
       }
 
+      function renderAbout() {
+        const version = state.snapshot && state.snapshot.version
+        els.aboutVersion.textContent = version ? `v${version}` : 'v--'
+      }
+
       function setTab(nextTab) {
         state.tab = nextTab
         els.tabChat.classList.toggle('active', nextTab === 'chat')
         els.tabTeam.classList.toggle('active', nextTab === 'team')
         els.tabSettings.classList.toggle('active', nextTab === 'settings')
+        els.tabAbout.classList.toggle('active', nextTab === 'about')
         els.viewChat.classList.toggle('active', nextTab === 'chat')
         els.viewTeam.classList.toggle('active', nextTab === 'team')
         els.viewSettings.classList.toggle('active', nextTab === 'settings')
+        els.viewAbout.classList.toggle('active', nextTab === 'about')
         if (nextTab === 'chat') {
           scrollToBottom()
           setTimeout(() => els.draftInput.focus(), 0)
@@ -2859,6 +2953,8 @@
             state.didLoadWorkspaces = true
             void loadBatchWorkspaces()
           }
+        } else if (nextTab === 'about') {
+          renderAbout()
         }
       }
 
@@ -4320,6 +4416,7 @@
         renderTeam()
         renderBatchTasks()
         renderSettings()
+        renderAbout()
       }
 
       function syncSendingFromSnapshot(next) {
@@ -4957,6 +5054,16 @@
       els.tabChat.addEventListener('click', () => setTab('chat'))
       els.tabTeam.addEventListener('click', () => setTab('team'))
       els.tabSettings.addEventListener('click', () => setTab('settings'))
+      els.tabAbout.addEventListener('click', () => setTab('about'))
+      els.viewAbout.addEventListener('click', (e) => {
+        const target = e.target
+        if (!(target instanceof HTMLElement)) return
+        const link = target.closest('a[data-ext-url]')
+        if (link instanceof HTMLElement && link.dataset.extUrl) {
+          e.preventDefault()
+          void orca.shell.openExternal(link.dataset.extUrl)
+        }
+      })
       els.modeOff.addEventListener('click', () => void setGodMode('off'))
       els.modeApprove.addEventListener('click', () => void setGodMode('approve'))
       els.modeAuto.addEventListener('click', () => void setGodMode('auto'))

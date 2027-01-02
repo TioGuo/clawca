@@ -2862,3 +2862,16 @@ test('background failures are exposed as structured diagnostics', async () => {
     await worker.deactivate()
   }
 })
+
+test('clawca.state includes current plugin version for the About view', async () => {
+  const worker = await mountWorker(
+    { default: createWorkerActivator(), deactivate },
+    { host: mockHost() }
+  )
+  try {
+    const snapshot = await worker.request('clawca.state')
+    assert.equal(snapshot.version, CLAWCA_VERSION)
+  } finally {
+    await worker.deactivate()
+  }
+})

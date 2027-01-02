@@ -36,32 +36,33 @@ import {
   toAttachmentMeta,
   validateChatAttachments
 } from './openclaw-client'
-import type {
-  ActiveProtocol,
-  ActiveSendState,
-  ChatAttachmentInput,
-  ChatMessage,
-  ChatTerminalMeta,
-  ChatWorkspaceMeta,
-  ClawcaDiagnostic,
-  ClawcaConfigPatch,
-  ClawcaConfigView,
-  ClawcaSnapshot,
-  CommandTemplate,
-  ConnectionState,
-  GodMode,
-  HistoryMeta,
-  ManagedAgentRecord,
-  AgentWatchState,
-  NodeConnectionStatus,
-  NodeInvokeLogEntry,
-  NodeState,
-  OpenClawModelOption,
-  OpenClawProtocol,
-  OpenClawSessionSummary,
-  OrcaTerminalSummary,
-  OrcaWorkspaceContext,
-  SessionRuntimeOptions
+import {
+  CLAWCA_VERSION,
+  type ActiveProtocol,
+  type ActiveSendState,
+  type ChatAttachmentInput,
+  type ChatMessage,
+  type ChatTerminalMeta,
+  type ChatWorkspaceMeta,
+  type ClawcaDiagnostic,
+  type ClawcaConfigPatch,
+  type ClawcaConfigView,
+  type ClawcaSnapshot,
+  type CommandTemplate,
+  type ConnectionState,
+  type GodMode,
+  type HistoryMeta,
+  type ManagedAgentRecord,
+  type AgentWatchState,
+  type NodeConnectionStatus,
+  type NodeInvokeLogEntry,
+  type NodeState,
+  type OpenClawModelOption,
+  type OpenClawProtocol,
+  type OpenClawSessionSummary,
+  type OrcaTerminalSummary,
+  type OrcaWorkspaceContext,
+  type SessionRuntimeOptions
 } from './protocol'
 import {
   decodeSetupCode,
@@ -1272,6 +1273,7 @@ export function createWorkerActivator(deps: WorkerRuntimeDeps = {}) {
           }
         : null
       return {
+        version: CLAWCA_VERSION,
         config: view,
         connection,
         messages,
