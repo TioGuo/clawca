@@ -121,7 +121,7 @@ Clawca/
 │   ├── team-runtime.ts       # Agent Team 注册表、接管/创建/追加任务/关闭智能体与按需订阅逻辑
 │   ├── openclaw-client.ts    # 云端 OpenClaw Gateway WS（配对/历史分页/附件/流式/中断）与 HTTP 客户端
 │   ├── worker.ts             # Orca trusted-worker（常驻长连接、实时推送、军团编排、钥匙串、状态栏）
-│   ├── panel.html            # Orca 侧边栏面板（对话 / 军团 / 配置、Enter 发送、附件、搜索、审批）
+│   ├── panel.html            # Orca 侧边栏面板（对话 / 军团 / 配置 / 关于、Enter 发送、附件、搜索、审批、赞助）
 │   └── worker.test.ts        # Worker 单元测试（配对、长连接、附件、上下文、终端、分页、军团、Node 与自动化）
 ├── skills/
 │   └── clawca-orca/

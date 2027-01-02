@@ -7,11 +7,11 @@
 
 ---
 
-## 0. 已落地实现（`v1.2.1`）
+## 0. 已落地实现（`v1.3.0`）
 
-`v1.2.1` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
+`v1.3.0` 采用 **纯 Orca 原生插件（`trusted-worker` + `html` 侧边栏面板，`"whenHidden": "keep"`）**，零构建步骤、零第三方依赖：
 
-- **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、以及设置码一键配对。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker。
+- **UI 层（`src/panel.html`）**：Orca 右侧活动栏原生主题面板（含 Clawca 鲸钳矢量图标），包含「对话 / 军团 / 配置 / 关于」四个视图，使用 Orca 注入的 `--orca-*` CSS 变量自适应深浅主题；支持全高度滚动、自动跟滚、`Enter` 发送 / `Shift+Enter` 换行（带 IME 保护）、**`Ctrl+V` 粘贴截图/文件与拖拽预览**、**一键附带当前 Orca 工作区上下文与终端最近输出**、会话下拉切换、**顶部「加载更早记录」历史分页与 `Ctrl+F` 关键词搜索**、Markdown 与代码块一键复制、设置码一键配对，以及「关于」页展示版本信息、Orca 插件市场自动更新说明与自愿赞助二维码。面板本身在沙盒内禁网，所有网络操作通过 `orca.plugin.request` / `orca.plugin.on` 委派给 Worker，自动更新由 Orca 插件市场原生托管。
   > 说明：Orca `v1.4.314` 将左侧栏自定义卡片（`sidebarCards`）列为保留扩展点，暂不支持插件向左侧栏 `Bots` 上方注入区域；待 Orca 开放该能力后可无缝适配。
 - **常驻长连接与认证层（`src/gateway-session.ts` + `src/worker.ts` + `src/openclaw-client.ts` + `src/setup-code.ts`）**：
   - 插件使用 `storage:own`、`secrets:own`、`settings:own` 保存状态，通过 `workspace:read`、`terminal:read`、`agent:read` 获取上下文。军团使用 `workspace:create`、`agent:launch` 与 `terminal:send` 创建工作区、启动智能体和关闭所管理的终端。

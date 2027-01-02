@@ -48,8 +48,11 @@ Clawca 的目标是在两者之间建立稳定、可控、低心智负担的连�
 
 Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步骤、零第三方依赖）：
 
-1. **在 Orca 中加载插件**（二选一）：
-   - 从 GitHub 直接安装：
+1. **在 Orca 中加载插件**（推荐通过 Orca 插件市场安装，以获得 Orca 原生自动更新）：
+   - **从 Orca 社区插件库安装（推荐，支持 Orca 自动更新）**：
+     - 在 Orca 打开 **Settings → Plugins**，启用社区插件源（`https://github.com/stablyai/orca-community-plugins.git`，`main`），搜索安装 **Clawca**；或访问插件目录页 [`onorca.dev/plugins/TioGuo/clawca`](https://www.onorca.dev/plugins/TioGuo/clawca)。
+     - 保持 Orca 的 **「Update plugins automatically（自动更新插件）」** 开启，新版本上架后将由 Orca 自动更新（权限无新增时无需重新批准）。
+   - 或从 GitHub 直接安装：
      ```bash
      orca plugin install https://github.com/TioGuo/clawca
      ```
@@ -116,6 +119,8 @@ Clawca 已是一个开箱即用的 **Orca 原生插件**（无需额外构建步
 | **一键自动配置与已学习分割条** | 「让 OpenClaw 自动配置」两步安装 Skill 与白名单 + `Learned` 技能学习消息精简分割条与一键撤销 | ✅ `v1.0.6` 已完成 |
 | **长时任务防超时 + 模型/推理强度** | 后台异步对话绕开 120s IPC 上限、WS 活动看门狗续期（默认 300s / 最高 3600s）、模型与推理强度选择器 | ✅ `v1.1.1` 已完成 |
 | **多工作区批量任务与命令模板** | 「军团」多工作区并行派发与实时进度汇总 + 「对话」自定义命令模板抽屉（含一键发送） | ✅ `v1.2.0` 已完成 |
+| **安全边界加固** | 设置码 TLS 指纹绑定与失败关闭、手工 URL 脱敏、God 指令/附件入口限额与结构化诊断 | ✅ `v1.2.1` 已完成 |
+| **关于/赞助页与 Orca 插件库上架** | 面板新增「关于」页（版本信息、Orca 插件市场自动更新指引、支付宝/微信赞助入口），移除被社区插件库拦截的 `favicon.ico` 二进制文件 | ✅ `v1.3.0` 已完成 |
 
 > 详细接入方案与选型见 [`docs/architecture.md`](./docs/architecture.md)。
 
