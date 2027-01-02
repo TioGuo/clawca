@@ -52,7 +52,7 @@
 | `svg/clawca-mono*.svg`、`svg/clawca-symbol-mono*.svg` | 单色版，适合水印、印章与单色印刷 |
 | `png/clawca-avatar.png`（1024×1024） | 蓝底头像，可直接裁圆用于 GitHub / 社交账号 |
 | `png/clawca-cover.png`（1280×640） | GitHub Social Preview 与分享封面图 |
-| `web/favicon.svg`、`web/favicon.ico`、`web/icon-*.png` | 小尺寸简化版（16/32/48/180/192/512px），适合 Web 与应用图标 |
+| `web/favicon.svg`、`web/icon-*.png` | 小尺寸简化版（16/32/48/180/192/512px），适合 Web 与应用图标 |
 | `Clawca-preview.png` | 全套品牌资产总览图 |
 
 ### 3.2 youtiaostudio 工作室资产（`assets/brand/youtiaostudio/`）
