@@ -27,6 +27,7 @@
   <a href="./docs/workflow.md">提交与发布规范</a> ·
   <a href="./AGENTS.md">AGENTS.md</a> ·
   <a href="./CHANGELOG.md">更新日志</a> ·
+  <a href="#赞助-clawca">赞助项目</a> ·
   <a href="./LICENSE">MIT 许可证</a>
 </p>
 
