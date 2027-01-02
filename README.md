@@ -135,6 +135,19 @@ Clawca 品牌采用 **虎鲸黑 / 深海蓝、海洋蓝、龙虾红** 三色体�
 
 ---
 
+## 赞助 Clawca
+
+如果 Clawca 对你有帮助，欢迎扫码支持项目维护与后续开发。赞助完全自愿，感谢每一份鼓励。
+
+<p align="center">
+  <img src="./assets/sponsor/sponsor-qr-1.jpg" alt="Clawca 赞助二维码 1" width="260" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="./assets/sponsor/sponsor-qr-2.jpg" alt="Clawca 赞助二维码 2" width="260" />
+</p>
+
+<p align="center"><sub>扫码即可赞助 Clawca by youtiaostudio 🦞🐋</sub></p>
+
+---
 ## 文档导航
 
 | 文档 | 内容 |
