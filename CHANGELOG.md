@@ -8,6 +8,31 @@
 
 ---
 
+## [1.3.0] - 2027-01-02
+
+本版本未新增权限或设置项，从 `v1.2.x` 升级无需重新批准或重新配对。
+
+### 新增功能
+
+- **面板「关于」与赞助页**（[panel.html](./src/panel.html)、[worker.ts](./src/worker.ts)、[protocol.ts](./src/protocol.ts)）：
+  - 在 Clawca 侧边栏新增 **「关于」** 标签页，展示当前运行版本号（`CLAWCA_VERSION`）、MIT 许可信息、Orca 插件页 / GitHub 仓库 / Releases 快捷入口、Orca 插件市场自动更新说明，以及自愿赞助二维码（支付宝 / 微信）。
+- **README 赞助入口与插件市场指引**（[README.md](./README.md)、[assets/sponsor/](./assets/sponsor/)）：
+  - 新增支付宝与微信自愿赞助二维码与顶部导航入口，补充 Orca 社区插件库安装与自动更新说明。
+
+### 修复
+
+- **修复 Orca 社区插件库收录拦截**（[assets/brand/clawca/](./assets/brand/clawca/)、[docs/brand.md](./docs/brand.md)）：
+  - 移除被 `stablyai/orca-community-plugins` 判定为 `binary-files` 的 `assets/brand/clawca/web/favicon.ico`（保留 `favicon.svg` 及全部 PNG 图标），使仓库新版本标签可正常被 Orca 社区插件库自动抓取，并由 Orca 原生托管自动更新。
+
+### 验证
+
+- `orca plugin test . --json`：42/42 通过。
+- `orca plugin validate . --json`、`orca plugin check . --json`、`orca plugin inspect . --json`、`orca plugin release-entry . --json`：全部通过。
+
+[查看完整变更](https://github.com/TioGuo/clawca/compare/v1.2.1...v1.3.0)
+
+---
+
 ## [1.2.1] - 2026-12-31
 
 本版本为安全与可靠性补丁，不新增权限或设置项，从 `v1.2.0` 升级无需重新批准或重新配对。
